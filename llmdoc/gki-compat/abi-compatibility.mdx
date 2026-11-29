@@ -1,13 +1,16 @@
 ---
-description: "魅族 21 Pro（Flyme 12.7.0.0A，android14-6.1 KMI）内置 GKI ABI 兼容契约：LKM 与 GKI 模式分界、三大根因（struct filename.refcnt 无 __GENKSYMS__ 的 atomic_t 改造、scsi_execute_cmd_len / pm_system_irq_wakeup 硬件导出、system_dlkm_modprobe.sh 首模块 kheaders.ko 门卫与签名保护）、原厂 SmartSwap（mem_cgroup_id_put2、android_vh_smartzram_tune_swappiness）与 CONFIG_ZRAM 互斥及 init.meizu.smart_zram.sh 静默降级、第三方内建补丁零 KMI 污染边界与可接受残余模块。"
+description: "魅族 21 Pro（Flyme 12.7.0.0A，6.1.25 / deprecated/android14-6.1-2023-10）GKI ABI 与 kCFI 契约：LKM/GKI 分界与同代基线（消 137 处 BTF 偏移）、三大根因（filename.refcnt 无 __GENKSYMS__、scsi_execute_cmd_len / pm_system_irq_wakeup、system_dlkm kheaders.ko 首模块门卫与签名）、SmartSwap（mem_cgroup_id_put2、android_vh_smartzram_tune_swappiness、reclaim_pages、mm_vmscan_kswapd_wake）与 CONFIG_ZRAM 互斥、patches/04 11 个空桩 hook + wait_spam_info（CRC 0x337267f8 对齐）、shrink_slab / mem_cgroup_id_remove 6 项 kCFI 哈希、SUSFS 零 include/ 边界、36 项 Kconfig 布局与门禁盲区。"
 kind: architecture
 code:
   paths:
     - specs/meizu21pro-12.7.0.0A-abi-baseline.json
     - scripts/audit_abi.py
+    - scripts/align_crc_and_verify_kcfi.py
+    - patches/00-susfs-gki-android14-6.1.25.patch
     - patches/01-meizu-filename-refcnt-abi.patch
     - patches/02-meizu-qcom-hw-exports.patch
     - patches/03-meizu-smartswap-zram.patch
+    - patches/04-meizu21pro-kmi-and-kcfi.patch
     - configs/meizu21pro-smartswap-sukisu.fragment
 relations:
   related:
@@ -15,44 +18,54 @@ relations:
     - forensics/binary-forensics-pipeline.mdx
 ---
 
-# 魅族 21 Pro GKI ABI 兼容模型与内核契约
+# 魅族 21 Pro GKI ABI 与 kCFI 兼容模型
 
-## 模式分界
+## 模式分界与同代基线
 
-适用对象：魅族 21 Pro（SM8650，Flyme `12.7.0.0A`），Android 16 OS 配 Android 14 GRF vendor，原厂内核属 `android14-6.1` KMI 分支，`vendor_boot`、`vendor_dlkm`、`system_dlkm` 三分区装载大量预编译 `.ko`。
+适用对象：魅族 21 Pro（`m2481` / SM8650，Flyme `12.7.0.0A`），Android 16 OS 配 Android 14 GRF vendor，`vendor_boot`、`vendor_dlkm`、`system_dlkm` 三分区预编译 696 个 `.ko` 实例（消费 3,281 项 `vmlinux` 符号）。
 
-- **LKM 模式（修补 `init_boot.img`）天然兼容，已实机验证**：复用原厂 `vmlinux`，核心 KMI CRC 与 AOSP 一致，原厂开启 `MODVERSIONS`/`KPROBES` 且未强制模块签名。
-- **内置 GKI 模式（替换 `boot.img`）受预编译模块强约束**：未适配的通用 AOSP `boot.img` 会造成大面积直接 + 级联 `.ko` 加载失败，必然早期启动崩溃。下列契约全部满足后才可替换。
+- **LKM 模式（修补 `init_boot.img`）天然兼容**：复用原厂 `vmlinux`，核心 KMI CRC 与 AOSP 一致，原厂开启 `MODVERSIONS`/`KPROBES` 且未强制模块签名。
+- **内置 GKI 模式（替换 `boot.img`）必须锁回原厂同代基线**：源码分支必须使用 `deprecated/android14-6.1-2023-10`（精确匹配原厂 `6.1.25-android14-11-maybe-dirty` + `clang-r487747c`），不可追随 `android14-6.1` HEAD——HEAD 相对原厂存在 137 处 BTF 结构体偏移。同时须以 `CONFIG_LOCALVERSION="-android14-11-maybe-dirty"`、`CONFIG_LOCALVERSION_AUTO=n` 与 `touch .scmversion` 对齐 `vermagic`，并在原生 Kbuild 编译时传入 `KCFLAGS="-D__ANDROID_COMMON_KERNEL__"`。
 
 ## 三大 ABI 根因
 
-**(a) `struct filename.refcnt` 反向 `__GENKSYMS__` 陷阱**：原厂把 `include/linux/fs.h` 中的 `refcnt` 由 `int` 改为 `atomic_t` 且**未用 `__GENKSYMS__` 包裹**，使大量 `vmlinux` 导出的 genksyms CRC 偏移。反直觉不变量：自编译必须原样复刻这一“不受保护”的改动——加上保护反而与原厂 `.ko` 失配。改动波及所有引用点（`fs/namei.c` 与 `kernel/auditsc.c` 中的 `atomic_inc` 等原子操作），否则无法编译；由 `patches/01` 固化。
+**(a) `struct filename.refcnt` 反向 `__GENKSYMS__` 陷阱**：原厂将 `include/linux/fs.h` 中的 `refcnt` 由 `int` 改为 `atomic_t` 且**未用 `__GENKSYMS__` 包裹**，导致 86 个导出符号的 genksyms CRC 偏移。自编译必须原样复刻该“不受保护”的改动并同步原子化 `fs/namei.c` 与 `kernel/auditsc.c` 引用点——加上保护反而与原厂 `.ko` 失配（`patches/01-meizu-filename-refcnt-abi.patch`）。
 
-**(b) 硬件关键导出**：AOSP HEAD 缺失的原厂导出中只有两个阻断启动（`patches/02`）：
+**(b) 硬件关键导出**（`patches/02-meizu-qcom-hw-exports.patch`）：
 - `scsi_execute_cmd_len`：`ufs_qcom.ko` 依赖，缺失则 UFS 在 `first_stage_mount` 失败并 panic。
 - `pm_system_irq_wakeup`：`qcom_glink.ko` 与 Wi-Fi 驱动依赖，缺失则 glink / Wi-Fi 失效。
 
 **(c) 签名保护与首模块门卫**：
-- `system_dlkm` 模块带魅族私钥签名且被 `vendor_dlkm` 跨分区消费（如 `rfkill.ko`、`libarc4.ko`）。自编译内核无该私钥，因此 `CONFIG_MODULE_SIG_PROTECT` / `CONFIG_MODULE_SIG_FORCE` 必须关闭，否则 Wi-Fi 与蓝牙被阻断。
-- **首模块门卫**：`system_dlkm_modprobe.sh` 与 `vendor_modprobe.sh` 都先单独加载 `modules.load` 首行模块，**首模块失败即跳过整分区并 `exit 1`**。`system_dlkm` 首模块为 `kheaders.ko`；`vendor_dlkm` 首模块 `msm_sysstats.ko` 依赖受根因 (a) 影响的 `cgroup_path_ns`，形成连锁门卫。
-- 因此 `system_dlkm` 承载的模块（`IKHEADERS`、蓝牙、`RFKILL`、`NFC` 等）**必须保持 `=m`，严禁内置**；`CONFIG_CFG80211` 也不得内置，以免与 `vendor_dlkm` 的 `cfg80211.ko` 冲突。
+- `system_dlkm` 模块带魅族私钥签名且被 `vendor_dlkm` 跨分区消费（如 `rfkill.ko`、`libarc4.ko`）。自编译内核无该私钥，`CONFIG_MODULE_SIG_PROTECT` / `CONFIG_MODULE_SIG_FORCE` 必须关闭，否则 Wi-Fi 与蓝牙被阻断。
+- **首模块门卫**：`system_dlkm_modprobe.sh`（首模块 `kheaders.ko`）与 `vendor_modprobe.sh`（首模块 `msm_sysstats.ko`，依赖受根因 (a) 影响的 `cgroup_path_ns`）均先单独加载首模块，**首模块失败即跳过整分区并 `exit 1`**。
+- 因此 `system_dlkm` 承载模块（`IKHEADERS`、蓝牙、`RFKILL`、`NFC` 等）**必须保持 `=m`，严禁内置**；`CONFIG_CFG80211` 也不得内置，避免与 `vendor_dlkm/cfg80211.ko` 冲突。
 
 ## 原厂 SmartSwap 还原与降级
 
-默认路径按原厂 `boot.img` 反汇编精确还原 SmartSwap 所需内核接口（`patches/03`），而非空桩：`mem_cgroup_id_put2` 导出，以及 vendor hook `android_vh_smartzram_tune_swappiness`（插桩紧随 `trace_android_vh_tune_swappiness` 之后，CRC 须与原厂一致）。
+默认路径按原厂 `boot.img` 反汇编精确还原 SmartSwap 接口（`patches/03-meizu-smartswap-zram.patch`）：导出 `mem_cgroup_id_put2`，并在 `mm/vmscan.c` 紧随 `trace_android_vh_tune_swappiness` 之后真实插桩 `android_vh_smartzram_tune_swappiness`。由于 `6.1.25`（`2023-10`）尚未像 HEAD 那样导出两项上游内存回收符号，`patches/03` 同时在 `mm/vmscan.c` 追加导出 `reclaim_pages`（供 `smartswap_zram.ko`）与 tracepoint `mm_vmscan_kswapd_wake`（供 `kswapd_opt.ko`）。
 
-- **互斥**：SmartSwap 由 `vendor_dlkm` 的 `smartswap_zram.ko` / `smart_zsmalloc.ko` 提供，内核必须 `CONFIG_ZRAM` 与 `CONFIG_ZSMALLOC` 均不启用，否则冲突。
-- **静默降级**：`init.meizu.smart_zram.sh` 通过 zram sysfs 探测模块；模块未就绪时写错误码并置 `vendor.meizu.smart_zram.init_ok=false`，**自动退化为普通 ZRAM（失去 NAND swap 与 smartswapd），不会启动失败**——只能靠该属性察觉。
-- **运行时依赖**：init 脚本与 `smartzram_tool` 还要求 MEMCG、LRU_GEN、loop、deadline、F2FS、LZ4 等内核能力内置；权威清单在 fragment 与 `scripts/verify_kconfig.py`。
-- **备选分支**：只有主动放弃 SmartSwap 时才改用内置 `CONFIG_ZRAM=y` + `CONFIG_ZSMALLOC=y`；两路径不可混用。
+- **互斥**：SmartSwap 由 `vendor_dlkm` 的 `smartswap_zram.ko` / `smart_zsmalloc.ko` 提供，`CONFIG_ZRAM` 与 `CONFIG_ZSMALLOC` 必须均不启用，否则冲突。
+- **静默降级**：`init.meizu.smart_zram.sh` 探测失败时置 `vendor.meizu.smart_zram.init_ok=false` 并**自动退化为普通 ZRAM（失去 NAND swap 与 `smartswapd`），不会阻断开机**，只能通过该属性察觉。
+- **运行时依赖与备选分支**：需内置 MEMCG、LRU_GEN、loop、deadline、F2FS、LZ4 等能力（权威清单在 fragment 与 `scripts/verify_kconfig.py`）。仅在主动放弃 SmartSwap 时才改走内置 `CONFIG_ZRAM=y` + `CONFIG_ZSMALLOC=y`，不可混用。
 
-## Kconfig 与第三方补丁边界
+## 私有 KMI 垫片、kCFI 内联哈希与 CRC 原位对齐
 
-- KMI 相关项（`MODVERSIONS`、Clang kCFI 且无 LTO、`KASAN_HW_TAGS`、`ANDROID_VENDOR_OEM_DATA`）必须匹配原厂，漂移即破坏模块加载或内存安全；`CONFIG_TRIM_UNUSED_KSYMS` 必须关闭以保留外部消费符号。
-- **零 KMI 污染**：内置进 `vmlinux` 的第三方补丁（SukiSU-Nova builtin、SUSFS）除上述原厂改动外，**严禁修改公共头文件结构布局或引起 AOSP KMI CRC 漂移**。构建期仅以 `scripts/audit_abi.py` 的 `CORE_KMI_SENTINELS` 抽样验证，覆盖有限（盲区见 `gki-compat/build-and-flash.mdx`）。
+为消除全部残余模块缺失与运行期 kCFI 崩溃，`patches/04-meizu21pro-kmi-and-kcfi.patch` 与 `scripts/align_crc_and_verify_kcfi.py` 承担三项契约：
 
-## 残余边界与耦合
+- **11 个空桩魅族 vendor hook + `wait_spam_info`**：`patches/04` 在 `include/trace/hooks/binder.h`（2 项，供 `binder_info.ko`）与 `include/trace/hooks/mm.h`（9 项，供 `mz_compaction_opt`/`mz_mm_protect`/`mz_mm_vip`/`mz_readahead_opt`/`mz_watermark_opt`）声明并在 `drivers/android/vendor_hooks.c` 统一导出，同时导出 `unsigned long wait_spam_info`（`binder_info.ko` 仅读 8 字节零值）。**语义边界**：这 11 个 hook 均为 `TP_PROTO(void *unused)` 空桩且**无内核热路径调用点**——只保证模块零 `Unknown symbol` 加载，不会触发原厂魅族调优回调（区别于 `patches/03` 中带真实插桩的 `android_vh_smartzram_tune_swappiness`）。
+- **去 `static` 对齐 kCFI 内联哈希**：`patches/04` 去除 `mm/memcontrol.c` (`mem_cgroup_id_remove`) 与 `mm/vmscan.c` (`shrink_slab`) 的 `static` 修饰并补外部声明，迫使 Clang 在函数入口前生成与原厂模块间接调用签名一致的内联 kCFI 哈希（`0x7180a14e` / `0xc3b4beac`），防止 `smartswap_zram.ko` 或 `mz_kshrink_slabd.ko` 运行期触发 kCFI panic。
+- **二进制 kCFI 校验与 `wait_spam_info` CRC 原位对齐**：`scripts/align_crc_and_verify_kcfi.py` 在未压缩 ARM64 `Image` 中核验 6 项原厂关键间调函数的入口前 4 字节 kCFI 哈希（`EXPECTED_KCFI_HASHES`：`shrink_slab`、`mem_cgroup_id_remove`、`android_debug_symbol`、`sched_show_task`、`setup_per_zone_wmarks`、`find_lock_task_mm`）。因 `wait_spam_info` 的原厂私有类型缺失于原厂 BTF、`genksyms` 无法推导出原厂 CRC，工具在通过 `__ksymtab_strings` 逐字节校验及 ≥99% `__ksymtab`/`__kcrctab` 映射自检后，原位将 `__kcrctab` 中 `wait_spam_info` 的 CRC 改写为 `0x337267f8` 并执行落盘回读验证，同时同步改写输出 `Module.symvers`。
 
-- 合入 `patches/01..03` 后硬件驱动全部通过静态校验、级联失败归零；仅剩 5 个 `hardware_critical: false` 的魅族软件优化模块（`binder_info.ko` 与 `mz_*`）被接受为非关键损失。走原生 ZRAM 分支会额外损失 `smartswap_zram.ko`。
-- **过渡事实**：基线 JSON 仍沿用早期 `"stub"` 措辞且未收录 SmartSwap / 哨兵常量，以 `patches/03` 与 `scripts/audit_abi.py` 为准；重新生成基线后此条退役。
-- 任一 Flyme OTA 都须先按 `forensics/binary-forensics-pipeline.mdx` 重新审计，再改本契约。
+## Kconfig 布局对齐与第三方补丁边界
+
+- **布局与安全不变量**（`scripts/verify_kconfig.py` `REQUIRED` 强制守卫 **36 项**）：除 `MODVERSIONS`、无 LTO 的 Clang kCFI、`KASAN_HW_TAGS`、`ANDROID_VENDOR_OEM_DATA` 与 `CONFIG_TRIM_UNUSED_KSYMS=n` 外，必须保持 `CONFIG_DAMON=n`、`CONFIG_BLK_CGROUP_IOPRIO=n`（对齐 `mm_struct`/`PG_*` 布局）、`CONFIG_TMPFS_XATTR=y`、`CONFIG_TMPFS_POSIX_ACL=y`、`CONFIG_DEBUG_INFO_BTF=y`、`CONFIG_LOCALVERSION_AUTO=n`；fragment 另置 `CONFIG_PANIC_ON_OOPS=n`（相对原厂 `=y` 放宽以利于诊断）、`CONFIG_SECURITY_DMESG_RESTRICT=n`、`CONFIG_PANIC_TIMEOUT=30` 与 `CONFIG_KSU_SUSFS_ENABLE_LOG=y`。
+- **零 KMI 污染边界**：内建进 `vmlinux` 的第三方补丁（SukiSU-Nova builtin、SUSFS）除上述原厂复刻外，**严禁改动公共头文件结构体布局或引起 AOSP KMI CRC 漂移**。面向 `6.1.25` 校准的 `patches/00-susfs-gki-android14-6.1.25.patch` 严格保持**零 `include/` 改动**（仅触及 `.c`/`Makefile`），避免 SUSFS 污染 KMI。
+
+## 兼容覆盖边界与已知门禁盲区
+
+- **全量覆盖结论**：合入 `patches/00..04` 并执行 `align_crc_and_verify_kcfi.py` 后，全机 696 模块 **3,281/3,281** 符号零缺失零失配、6/6 kCFI 内联哈希匹配（已在 Flyme `12.7.0.0A` 真机验证）。唯一未补的可选运行时符号为 `mz_thermal_boost.ko` 经 `mzprobe` 动态查找的 `sysctl_sched_uclamp_get` / `sysctl_sched_uclamp_set`（不在 `__versions` 静态表中，调用处有判空保护，不阻断加载与运行）。走原生 ZRAM 分支仍会额外放弃 `smartswap_zram.ko`。
+- **门禁覆盖盲区**：
+  - `scripts/audit_abi.py`（`verify_symvers`）仅校验 6 项 `CORE_KMI_SENTINELS`、86 项漂移 CRC、2 项硬件导出与 2 项原 SmartSwap 导出，**未覆盖 `patches/03` 新增的 `reclaim_pages` / `__tracepoint_mm_vmscan_kswapd_wake` 及 `patches/04` 的 11 个私有 vendor hook**。
+  - `scripts/verify_kconfig.py`（36 项）**未校验 `CONFIG_LOCALVERSION` 字符串值本身、`CONFIG_KSU_SUSFS_ENABLE_LOG=y`（及其他 `CONFIG_KSU_SUSFS_*` 子开关）、`CONFIG_SECURITY_DMESG_RESTRICT=n`、`CONFIG_PANIC_TIMEOUT=30`、`CONFIG_DEBUG_INFO_BTF_MODULES=y`、`LTO_NONE`、`KPROBES`、`NFC`**。
+- **过渡事实**：`specs/meizu21pro-12.7.0.0A-abi-baseline.json` 仍基于 AOSP HEAD STG 生成且沿用 `"stub"` 措辞，未收录 6.1.25 新增差异符号与 6 项 kCFI 哈希（当前以 `patches/03..04`、`align_crc_and_verify_kcfi.py` 与 `audit_abi.py` 为准；基于 `2023-10` 重新生成基线后退役）。
+- 任一 Flyme OTA 须先按 `forensics/binary-forensics-pipeline.mdx` 重新审计，再更新本契约。
