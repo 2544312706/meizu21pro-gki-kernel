@@ -1,18 +1,21 @@
 {
   "schema": "llmdoc.meta/v3",
   "baseline": {
-    "revision": "89f83db2cea4b90c3746707855a87cd7a71bf7c4",
-    "verifiedAt": "2026-11-29T04:58:28Z"
+    "revision": "719b4e03b5aec64ebb9a372ccbf1aebd1d530848",
+    "verifiedAt": "2026-11-29T04:58:39.306Z"
   },
   "documents": {
     "forensics/binary-forensics-pipeline.mdx": {
-      "validatedRevision": null
+      "validatedRevision": "719b4e03b5aec64ebb9a372ccbf1aebd1d530848",
+      "verifiedAt": "2026-11-29T04:58:39.306Z"
     },
     "gki-compat/abi-compatibility.mdx": {
-      "validatedRevision": null
+      "validatedRevision": "719b4e03b5aec64ebb9a372ccbf1aebd1d530848",
+      "verifiedAt": "2026-11-29T04:58:39.306Z"
     },
     "gki-compat/build-and-flash.mdx": {
-      "validatedRevision": null
+      "validatedRevision": "719b4e03b5aec64ebb9a372ccbf1aebd1d530848",
+      "verifiedAt": "2026-11-29T04:58:39.306Z"
     }
   },
   "convergence": {
