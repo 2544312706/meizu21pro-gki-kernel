@@ -3,7 +3,7 @@
 
 --- a/include/linux/memcontrol.h
 +++ b/include/linux/memcontrol.h
-@@ -835,6 +835,7 @@
+@@ -820,6 +820,7 @@
  	return memcg->id.id;
  }
  struct mem_cgroup *mem_cgroup_from_id(unsigned short id);
@@ -13,7 +13,7 @@
  static inline unsigned long mem_cgroup_ino(struct mem_cgroup *memcg)
 --- a/mm/memcontrol.c
 +++ b/mm/memcontrol.c
-@@ -5234,6 +5234,12 @@
+@@ -5177,6 +5177,12 @@
  	mem_cgroup_id_put_many(memcg, 1);
  }
  
@@ -28,7 +28,7 @@
   * @id: the memcg id to look up
 --- a/include/trace/hooks/vmscan.h
 +++ b/include/trace/hooks/vmscan.h
-@@ -63,6 +63,9 @@
+@@ -44,6 +44,9 @@
  	TP_PROTO(enum scan_balance *scan_type),
  	TP_ARGS(scan_type));
  DECLARE_HOOK(android_vh_tune_swappiness,
@@ -40,17 +40,18 @@
  DECLARE_HOOK(android_vh_scan_abort_check_wmarks,
 --- a/drivers/android/vendor_hooks.c
 +++ b/drivers/android/vendor_hooks.c
-@@ -391,6 +391,7 @@
- EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_throttle_direct_reclaim_bypass);
+@@ -327,7 +327,8 @@
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_look_around_migrate_folio);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_test_clear_look_around_ref);
  EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_tune_scan_type);
  EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_tune_swappiness);
 +EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_smartzram_tune_swappiness);
  EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_exit_signal_whether_wake);
  EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_exit_check);
- EXPORT_TRACEPOINT_SYMBOL_GPL(android_rvh_exit_read_taskinfo);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_freeze_whether_wake);
 --- a/mm/vmscan.c
 +++ b/mm/vmscan.c
-@@ -3349,6 +3349,7 @@
+@@ -3233,6 +3233,7 @@
  
  	swappiness = mem_cgroup_swappiness(memcg);
  	trace_android_vh_tune_swappiness(&swappiness);

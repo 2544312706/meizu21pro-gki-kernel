@@ -3,7 +3,7 @@
 
 --- a/include/scsi/scsi_device.h
 +++ b/include/scsi/scsi_device.h
-@@ -475,6 +475,11 @@
+@@ -478,6 +478,11 @@
  		     blk_opf_t opf, void *buffer, unsigned int bufflen,
  		     int timeout, int retries,
  		     const struct scsi_exec_args *args);
@@ -13,8 +13,8 @@
 +			 const struct scsi_exec_args *args,
 +			 unsigned int cmdlen);
  
- /* Make sure any sense buffer is the correct size. */
- #define scsi_execute(_sdev, _cmd, _data_dir, _buffer, _bufflen, _sense,	\
+ extern void sdev_disable_disk_events(struct scsi_device *sdev);
+ extern void sdev_enable_disk_events(struct scsi_device *sdev);
 --- a/drivers/scsi/scsi_lib.c
 +++ b/drivers/scsi/scsi_lib.c
 @@ -199,10 +199,11 @@
