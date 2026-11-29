@@ -1,5 +1,5 @@
 ---
-description: "魅族 21 Pro 内置 GKI（SukiSU-Nova builtin + SUSFS + KPM patch_linux + 原厂 SmartSwap）编译、双门禁验证、重打包与刷写高风险指南：LKM 止损判断、GitHub Actions CI 流水线与补丁/headers_install/Kconfig 顺序、verify_kconfig.py（29 项）与 audit_abi.py --verify-symvers --require-smartswap（6 项 CORE_KMI_SENTINELS + 86 偏移 + 2 HW + 2 SmartSwap）双硬门禁与残余盲区、repack_boot_v4.py 双 AVB Footer 模式（默认剥离与 --with-unsigned-avb）、勿盲刷空 vbmeta 守卫、AnyKernel3 产物、LKM 切 GKI 恢复原厂 init_boot.img 及 A/B 槽位回滚。"
+description: "魅族 21 Pro 内置 GKI（SukiSU-Nova builtin + SUSFS + KPM patch_linux + 原厂 SmartSwap）编译、门禁与刷写高风险流程：何时停留 LKM、CI 构建顺序约束（清除 abi_gki_protected_exports、headers_install 先于编译、patch_linux 在符号门禁之后）、verify_kconfig.py 与 audit_abi.py --verify-symvers --require-smartswap 双硬门禁及残余盲区、repack_boot_v4.py 双 AVB Footer 模式（默认剥离 / --with-unsigned-avb）、勿盲刷空 vbmeta、LKM 切 GKI 先恢复原厂 init_boot.img、上游未锁 SHA 与回滚顺序。"
 kind: guide
 code:
   paths:
@@ -17,74 +17,58 @@ relations:
     - forensics/binary-forensics-pipeline.mdx
 ---
 
-# 魅族 21 Pro SukiSU-Nova + SUSFS + KPM GKI 编译、门禁与刷写指南
+# 魅族 21 Pro 内置 GKI 编译、门禁与刷写指南
 
-## 1. 触发条件与模式选择（何时停止）
+## 何时执行
 
-在编译或刷写内置 GKI `boot.img` 前，先做止损分支判断：
+- **默认停留在 LKM 模式**：只需常规 Root 时修补 `init_boot.img` 即可，已实机验证且不触碰 `boot.img`。
+- 仅当需要必须编入 `vmlinux` 的 SukiSU-Nova builtin / SUSFS / KPM 并保留原厂 SmartSwap 时，才走本流程；先读 `gki-compat/abi-compatibility.mdx`。
 
-- **默认停留在 LKM 模式**：若仅需常规 Root 权限而无需内核态 SUSFS/KPM，直接使用 **LKM 模式（修补 `init_boot.img`）**。该路径已在原厂 `6.1.25-android14-11-maybe-dirty` 实机验证，不触碰 `vmlinux`，可彻底避开 `boot.img` ABI 与重打包风险。
-- **仅在以下场景执行本指南**：需要内置 `SukiSU-Nova (builtin)` + `SUSFS` + `KPM` 等必须编入 `vmlinux` 的能力，同时保留原厂 SmartSwap。操作前须完整阅读 `gki-compat/abi-compatibility.mdx`。
+## 前置守卫
 
-## 2. 前置条件与安全边界
+1. 用 `scripts/inspect_firmware.py` 确认设备固件仍为 Flyme `12.7.0.0A`；已升级 OTA 则**中止**，先按 `forensics/binary-forensics-pipeline.mdx` 重新审计。
+2. 离线备份原厂 `boot.img` 与 `init_boot.img`，记录当前 A/B 槽位。
+3. **LKM 切 GKI**：若设备处于 LKM Root，刷 GKI `boot.img` 前**必须先刷回原厂 `init_boot.img`**，否则残留的 LKM ramdisk hook 与内置 GKI 冲突。
 
-1. **基线一致性核验**：用 `scripts/inspect_firmware.py` 核验当前设备解包产物（`boot.img`、`init_boot.img`、`vbmeta.img`、`vbmeta_system.img`）的内核版本、Header v4 与 `IKCONFIG` 是否仍为 `Flyme 12.7.0.0A`。若已升级新 OTA，**立即中止**并先按 `forensics/binary-forensics-pipeline.mdx` 重新审计。
-2. **离线原厂双备份与槽位记录**：安全备份原厂未改动的 `boot.img` 与 `init_boot.img`，记录当前 fastboot 激活槽位（`_a` / `_b`）。
-3. **LKM 切 GKI 强制过渡守卫**：设备当前若处于 LKM Root 状态，刷入内置 GKI `boot.img` **前必须先刷回原厂 `init_boot.img`**，否则残留 LKM ramdisk hook 会与内置 GKI 冲突。
+## 构建顺序约束
 
-## 3. 端到端构建顺序与关键决策（CI 主路径 / 本地复现）
+主路径为 `.github/workflows/build-meizu21pro-gki.yml`（手动触发，工具链对齐原厂 Clang）；本地复现必须保持同样顺序，原因如下：
 
-推荐主路径为 GitHub Actions 工作流 `.github/workflows/build-meizu21pro-gki.yml`（`workflow_dispatch` 手动触发，使用 AOSP 预编译 `clang-r487747c` 对齐原厂 Clang 17.0.2）。CI 与本地复现都必须严格保持以下顺序：
+1. 先集成 SukiSU-Nova 与 SUSFS，再依次应用 `patches/01..03`。
+2. 打补丁后**删除 `android/abi_gki_protected_exports_*` 并 `touch .scmversion`**：否则受保护符号表拦截魅族自定义导出，或版本串被追加后缀。
+3. 合并 fragment 并 `olddefconfig` 后立即跑 Kconfig 门禁——此时失败成本最低。
+4. **编译前先 `make headers_install`**：SukiSU-Nova 的 preinit runner 依赖 UAPI 头文件。编译后立即跑符号门禁。
+5. KPM（`enable_kpm`，默认开启）在符号门禁**之后**用 `patch_linux` 改写 `Image`，再打包 AnyKernel3 与裸 `Image`。
 
-1. **集成第三方内核能力**：克隆 AOSP `android14-6.1` 后，先集成 `SukiSU-Nova`（`builtin` 分支，挂接 `drivers/kernelsu`）与 `susfs4ksu`（`gki-android14-6.1` 分支，复制 `fs/`、`include/linux/` 并打 `50_add_susfs_in_gki-android14-6.1.patch`）。
-2. **合入魅族三补丁并清除 GKI 保护表**：依次 `git apply` `patches/01`、`02`、`03`；紧接着**必须删除 `android/abi_gki_protected_exports_*` 并 `touch .scmversion`**（防止受保护符号表拦截自定义导出或引入额外版本后缀）。
-3. **配置合并与 Kconfig 硬门禁**：基于 `gki_defconfig` 通过 `merge_config.sh` 合并 `configs/meizu21pro-smartswap-sukisu.fragment`，设置 `CONFIG_LOCALVERSION`、关闭 `CONFIG_LOCALVERSION_AUTO`，执行 `olddefconfig` 后立即运行 `verify_kconfig.py`。
-4. **UAPI 头文件前置安装与编译**：编译内核前**必须先执行 `make headers_install INSTALL_HDR_PATH=out/usr`**，使 `SukiSU-Nova` preinit runner 具备 UAPI 头文件；随后执行 `make Image modules`，并立即运行 `audit_abi.py` 符号门禁。
-5. **KPM 后处理与产物打包**：若启用 `enable_kpm=true`（默认），在符号门禁通过后用 `SukiSU_patch` 的 `patch_linux` 将 `Image` 修补生成 `oImage` 并覆盖 `Image`，随后导出裸 `Image`、`Module.symvers`、`kernel.config` 与 `AnyKernel3-*.zip` 刷机包。
+- **原生 ZRAM 备选分支**：跳过 `patches/03` 并内置 ZRAM 后，现有 Kconfig 门禁与 `--require-smartswap` 都会按 SmartSwap 契约判失败，不能原样复用。
+- **上游未锁 SHA**：AOSP 内核、SukiSU-Nova、susfs4ksu、SukiSU_patch 均跟随分支头拉取，上游漂移可能引发补丁冲突或 KMI 变化；构建失败或门禁异常时先排查这一点。
 
-- **备选分支（放弃 SmartSwap 改用内置原生 ZRAM）**：仅当主动放弃 `smartswap_zram.ko` 时，跳过 `patches/03` 并开启 `CONFIG_ZRAM=y` + `CONFIG_ZSMALLOC=y`；切换该分支后**不可直接复用**要求 `CONFIG_ZRAM=n` 的 `verify_kconfig.py` 与 `--require-smartswap`。
-- **上游未锁 SHA 风险**：CI 拉取的 4 个外部远端（AOSP `android14-6.1`、`SukiSU-Nova builtin`、`susfs4ksu gki-android14-6.1`、`SukiSU_patch main`）均未锁定 commit SHA，构建前应留意上游漂移引发的补丁冲突或 KMI 变化。
+## 双硬门禁与残余盲区
 
-## 4. 刷前双自动化硬门禁与残余盲区
-
-两道门禁均须返回退出码 `0`，任一失败必须中止严禁强刷：
+两道门禁均须退出码 `0`，任一失败即中止，严禁强刷：
 
 ```sh
 python3 scripts/verify_kconfig.py out/.config
 python3 scripts/audit_abi.py --verify-symvers out/Module.symvers --require-smartswap
 ```
 
-- **门禁 1（编译前 `verify_kconfig.py`）**：强制校验 **29 项 `.config` 不变量**（SukiSU/SUSFS/KPM 5 项、核心 KMI 4 项、必须禁用 6 项、SmartSwap 运行时依赖 7 项、`system_dlkm` `=m` 门卫 7 项；缺失键按 `"n"` 判定）。
-- **门禁 2（编译后 `audit_abi.py --verify-symvers --require-smartswap`）**：强制校验 **6 个 `CORE_KMI_SENTINELS` 核心哨兵**（`module_layout`/`init_task`/`wake_up_process`/`skb_put`/`mutex_lock`/`_printk`）+ **86 个偏移 CRC** + **2 个硬件关键导出** + **2 个 SmartSwap 导出**。
-- **必须人工复核的四大残余盲区**：
-  1. `verify_kconfig.py` 未校验 fragment 中的 `CONFIG_NFC=m`、`CONFIG_KPROBES=y`、`CONFIG_LTO_NONE=y`、`CONFIG_KASAN=y` 及 10 个 `CONFIG_KSU_SUSFS_*` 子开关，须按需核对 `kernel.config`。
-  2. 6 个核心哨兵显著收窄但仍未覆盖全部 3,180 个常规 KMI 符号，边缘结构体变更仍可能漏检。
-  3. `patch_linux`（`oImage -> Image`）运行在 `Module.symvers` 门禁**之后**且拉自上游 `main`，其对二进制 `Image` 的直接改写不受符号门禁覆盖。
-  4. 重打包后的 `boot.img` 头结构与体积边界仍需用 `scripts/inspect_firmware.py` 独立复核。
+`verify_kconfig.py` 把缺失键按 `n` 判定；`audit_abi.py` 校验 `CORE_KMI_SENTINELS`、全部偏移 CRC、硬件关键导出，以及（`--require-smartswap` 时）SmartSwap 导出。门禁通过后仍须人工复核：
 
-## 5. Boot Header v4 重打包、AVB 策略与 `vbmeta` 守卫
+1. Kconfig 门禁未覆盖 fragment 全部键（如 SUSFS 子开关、`NFC`、`KPROBES`、`LTO_NONE`），需核对产物 `kernel.config`。
+2. 核心哨兵只是抽样，边缘结构体变更可能漏检。
+3. `patch_linux` 拉自上游 `main` 且运行在门禁之后，对 `Image` 的二进制改写不受任何门禁覆盖。
+4. 重打包后的 `boot.img` 需再用 `inspect_firmware.py` 复核头结构与体积。
 
-通过 `AnyKernel3-*.zip`（Recovery/内核管理器刷入）或使用 `scripts/repack_boot_v4.py` 生成可 `fastboot flash boot` 的重打包镜像：
+## 重打包、AVB 与 vbmeta
 
-```sh
-python3 scripts/repack_boot_v4.py --stock-boot output/boot.img --kernel Image --out boot-sukisu.img
-```
+可用 AnyKernel3 刷入，或用 `scripts/repack_boot_v4.py` 基于原厂 `boot.img` 生成 fastboot 镜像。
 
-- **结构硬校验**：`repack_boot_v4.py` 校验原厂 `ANDROID!` 魔数、`hdr_ver==4`、`ramdisk_size==0`、`header_size==1584` 与新内核 `Image` 偏移 `0x38` 未压缩 `ARM\x64` 魔数，重写 `kernel_size` 并清零 `ramdisk_size` 与 `signature_size`（偏移 `1580`）。**严禁向 `boot.img` 注入 ramdisk**（ramdisk 归属 `init_boot.img`）。
-- **AVB Footer 双模式策略**：
-  - **默认模式（首选）**：剥离旧且失效的原厂 AVB Footer，避免内核尺寸变化后 Qualcomm ABL 读到损坏的 AVB 元数据。
-  - **`--with-unsigned-avb` 模式（按需切换）**：仅在解锁态 ABL 拒绝无 Footer 的 `boot.img` 时启用；该模式将镜像零填充至原厂分区全长（`100,663,296` 字节）并附加无签名（`algo=NONE`）`AVB0` SHA-256 描述符与末 64B `AVBf` Footer。
-- **勿盲刷禁用校验的空 `vbmeta`**：原厂 `vbmeta.img` 对 `boot`/`recovery`/`vbmeta_system` 持 Chain 描述符，对 `dtbo`/`init_boot`/`vendor_boot` 持 Hash 描述符并承载多分区属性元数据。常规刷写仅替换 `boot`（及 LKM 切换时恢复原厂 `init_boot`），未经确认切勿盲目刷入空 `vbmeta` 以免破坏分区状态或诱发数据擦除。
+- 脚本只接受 Header v4 且无 ramdisk 的原厂镜像和未压缩 arm64 `Image`；**严禁向 `boot.img` 注入 ramdisk**（ramdisk 归属 `init_boot.img`）。
+- **AVB Footer 双模式**：默认剥离原厂 Footer——内核尺寸变化后原 Footer 已失效，留着会让 ABL 读到损坏元数据。仅当解锁态 ABL 拒绝无 Footer 镜像时才用 `--with-unsigned-avb`：填充至原厂分区全长并附加无签名哈希描述符与 Footer。
+- **勿盲刷空 `vbmeta`**：原厂 `vbmeta.img` 链接并哈希多个分区且承载属性元数据；常规流程只替换 `boot`（LKM 切换时恢复 `init_boot`），盲刷禁用校验的空 `vbmeta` 可能破坏分区状态或触发数据擦除。
 
-## 6. 验机信号、未实测边界与失败回滚
+## 验机、未实测边界与回滚
 
-- **成功信号**：顺利过 `first_stage_mount` 进入桌面（`ufs_qcom.ko` 正常）；Wi-Fi / 蓝牙 / glink 通信正常；原厂 SmartSwap 生效（`smartswap_zram.ko` 已加载、`vendor.meizu.smart_zram.init_ok=true`、`/sys/block/zram0/smartswap_enable` 正常）；SukiSU-Nova / SUSFS / KPM 功能可用。
-- **未实机验证边界**：默认无 Footer vs `--with-unsigned-avb` 在魅族 21 Pro 解锁态 ABL 上的实际接受行为，以及 `patch_linux` KPM 注入后的实机运行态，目前仓库尚无真机刷写日志闭环；首次上机须确保离线原厂备份就绪。
-- **回滚与排障顺序**：若卡第一屏/重启/Wi-Fi 失效，立即进 fastboot 刷回原厂 `boot.img`（及必要时原厂 `init_boot.img`）或切换另一 A/B 槽位；排障依次检查：切换默认与 `--with-unsigned-avb` → 用 `enable_kpm=false` 隔离 `patch_linux` → 复核第 4 节四大残余盲区。
-
-## 7. 权威锚点
-
-- `.github/workflows/build-meizu21pro-gki.yml`：完整 CI 工具链、补丁顺序、`headers_install`、双门禁、KPM 与 AnyKernel3 编排。
-- `configs/meizu21pro-smartswap-sukisu.fragment` & `scripts/verify_kconfig.py`（`REQUIRED`）：Kconfig 碎片与 29 项编译前硬门禁。
-- `scripts/audit_abi.py`（`verify_symvers`, `CORE_KMI_SENTINELS`, `SMARTSWAP_EXPORTS`）& `specs/meizu21pro-12.7.0.0A-abi-baseline.json`：编译后 `--verify-symvers --require-smartswap` 符号门禁与基线。
-- `scripts/repack_boot_v4.py`（`repack`, `build_unsigned_avb_boot`）& `scripts/inspect_firmware.py`：Boot Header v4 双 AVB 重打包与刷前镜像核验。
+- **成功信号**：过 `first_stage_mount` 进入桌面；Wi-Fi / 蓝牙 / glink 正常；`smartswap_zram.ko` 已加载且 `vendor.meizu.smart_zram.init_ok=true`；SukiSU-Nova / SUSFS / KPM 可用。
+- **未实机验证**（取得真机刷写日志后退役）：两种 AVB 模式在本机解锁态 ABL 上的接受行为，以及 `patch_linux` 注入后的运行态。首次上机前必须备好原厂镜像。
+- **回滚**：卡屏、反复重启或 Wi-Fi 失效时，fastboot 刷回原厂 `boot.img`（必要时连同 `init_boot.img`）或切换 A/B 槽位。排障顺序：切换 AVB 模式 → 用 `enable_kpm=false` 隔离 `patch_linux` → 复核上述残余盲区。
