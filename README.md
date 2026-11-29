@@ -38,7 +38,7 @@
 
 - `.github/workflows/build-meizu21pro-gki.yml`：GitHub Actions 一键编译工作流（AOSP `deprecated/android14-6.1-2023-10` + `clang-r487747c` + SukiSU-Nova `builtin` + SUSFS `v2.4.0` + `kptools-linux` + `kpimg` KPM 注入 + Kconfig/kCFI/ABI 三重硬门禁 + AnyKernel3 打包）。
 - `patches/`：在纯净 AOSP `deprecated/android14-6.1-2023-10` 上 100% 零冲突验证的 5 份补丁：
-  - `00-susfs-gki-android14-6.1.25.patch`：SUSFS `v2.4.0` 面向 `6.1.25` 的完整移植补丁（同步适配 `struct filename.refcnt`）。
+  - `00-susfs-gki-android14-6.1.25.patch`：SUSFS `v2.4.0` 面向 `6.1.25` 的完整移植补丁（仅修改 `.c`/`Makefile`，保持零 `include/` 改动以避免 KMI 污染）。
   - `01-meizu-filename-refcnt-abi.patch`：复现原厂 `struct filename.refcnt`（`int` → `atomic_t`，无 `__GENKSYMS__` 保护），还原 86 个漂移 CRC。
   - `02-meizu-qcom-hw-exports.patch`：补齐 `scsi_execute_cmd_len`（UFS）与 `pm_system_irq_wakeup`（Wi-Fi / Glink）。
   - `03-meizu-smartswap-zram.patch`：按原厂 ARM64 反汇编还原 `mem_cgroup_id_put2`、`android_vh_smartzram_tune_swappiness` 与相关内存回收接口（保留原厂 SmartSwap）。
