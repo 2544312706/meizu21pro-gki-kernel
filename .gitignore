@@ -1,0 +1,36 @@
+# Firmware archives & unpacked partition images (large binaries)
+*.zip
+*.img
+*.bin
+*.ko
+*.tar
+*.tar.gz
+*.tgz
+*.xz
+*.zst
+*.lz4
+*.raw
+*.elf
+*.vmlinux
+
+# Unpacked/working binary directories
+output/
+extracted/
+out/
+build/
+dist/
+work/
+ref/
+*.stg
+
+# Python / OS / Editor artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+
+# llmdoc temporary workspace (never committed)
+.llmdoc-tmp/

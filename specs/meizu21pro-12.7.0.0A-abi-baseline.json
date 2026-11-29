@@ -1,0 +1,1100 @@
+{
+  "device": "meizu21Pro",
+  "model": "MEIZU 21 Pro (m2481)",
+  "firmware": "Flyme 12.7.0.0A",
+  "android_os": "16 (SDK 36, security_patch 2026-10-01)",
+  "vendor_grf_baseline": "Android 14 (SDK 34, security_patch 2023-10-05)",
+  "stock_kernel_release": "6.1.25-android14-11-maybe-dirty",
+  "kmi_branch": "android14-6.1",
+  "summary": {
+    "total_ko_instances": 696,
+    "vmlinux_symbols_checked": 3281,
+    "matched_symbols": 3180,
+    "crc_mismatch_symbols": 86,
+    "missing_symbols": 15,
+    "direct_failed_unique_ko_without_patches": 76,
+    "cascading_failed_unique_ko_without_patches": 166
+  },
+  "root_causes": {
+    "struct_filename_refcnt": {
+      "header": "include/linux/fs.h",
+      "aosp_type": "int refcnt",
+      "stock_type": "atomic_t refcnt",
+      "bit_offset": 128,
+      "size_bytes": 4,
+      "impact": "Shifts genksyms CRCs of 86 symbols in translation units including <linux/fs_context.h> or <linux/pseudo_fs.h>"
+    },
+    "required_hardware_exports": {
+      "scsi_execute_cmd_len": {
+        "stock_crc": "0xe7b70e80",
+        "prototype": "int scsi_execute_cmd_len(struct scsi_device *sdev, unsigned char *cmd, blk_opf_t opf, void *buffer, unsigned int bufflen, int timeout, int retries, struct scsi_exec_args *args, unsigned int cmdlen)",
+        "required_by": [
+          "vendor_boot/ufs_qcom.ko"
+        ],
+        "failure_mode": "UFS storage driver fails in first_stage_mount -> immediate boot panic"
+      },
+      "pm_system_irq_wakeup": {
+        "stock_crc": "0x9becc101",
+        "prototype": "void pm_system_irq_wakeup(unsigned int irq_number)",
+        "required_by": [
+          "vendor_boot/qcom_glink.ko",
+          "vendor_dlkm/qca_cld3_kiwi_v2.ko",
+          "vendor_dlkm/qcom_glink.ko"
+        ],
+        "failure_mode": "Wi-Fi (qca_cld3_kiwi_v2.ko) and qcom_glink.ko fail to load"
+      }
+    },
+    "system_dlkm_signature_protection": {
+      "module_count": 57,
+      "all_have_modversions": true,
+      "all_signed_with_meizu_build_key": true,
+      "cross_partition_consumers": {
+        "vendor_dlkm/cfg80211.ko": [
+          "system_dlkm/rfkill.ko"
+        ],
+        "vendor_dlkm/btpower.ko": [
+          "system_dlkm/rfkill.ko"
+        ],
+        "vendor_dlkm/mac80211.ko": [
+          "system_dlkm/libarc4.ko"
+        ]
+      },
+      "required_kconfig": [
+        "# CONFIG_MODULE_SIG_PROTECT is not set",
+        "# CONFIG_MODULE_SIG_FORCE is not set"
+      ]
+    }
+  },
+  "required_kconfig_invariants": {
+    "must_keep": [
+      "CONFIG_MODVERSIONS=y",
+      "CONFIG_CFI_CLANG=y",
+      "CONFIG_KASAN_HW_TAGS=y",
+      "CONFIG_ANDROID_VENDOR_OEM_DATA=y",
+      "# CONFIG_CFG80211 is not set"
+    ],
+    "must_disable": [
+      "# CONFIG_MODULE_SIG_PROTECT is not set",
+      "# CONFIG_MODULE_SIG_FORCE is not set",
+      "# CONFIG_TRIM_UNUSED_KSYMS is not set"
+    ],
+    "zram_options": "Either CONFIG_ZRAM=y + CONFIG_ZSMALLOC=y (native ZRAM) OR keep # CONFIG_ZRAM is not set and stub mem_cgroup_id_put2 + android_vh_smartzram_tune_swappiness for smartswap_zram.ko"
+  },
+  "crc_shifted_symbols": {
+    "__devm_request_region": {
+      "stock_crc": "0xfef05604",
+      "aosp_crc": "0xdd83e5af",
+      "modules": [
+        "vendor_boot/dmesg_dumper.ko",
+        "vendor_boot/gh_panic_notifier.ko",
+        "vendor_boot/qcom-cpufreq-hw.ko",
+        "vendor_dlkm/dmesg_dumper.ko",
+        "vendor_dlkm/gh_panic_notifier.ko"
+      ]
+    },
+    "__mod_lruvec_state": {
+      "stock_crc": "0x40160406",
+      "aosp_crc": "0x0ab46d8d",
+      "modules": [
+        "vendor_boot/smartswap_zram.ko",
+        "vendor_dlkm/smartswap_zram.ko"
+      ]
+    },
+    "__sock_create": {
+      "stock_crc": "0x733e5aea",
+      "aosp_crc": "0x7265e465",
+      "modules": [
+        "vendor_boot/cfg80211.ko",
+        "vendor_dlkm/cfg80211.ko"
+      ]
+    },
+    "__sock_recv_cmsgs": {
+      "stock_crc": "0x204d5fd8",
+      "aosp_crc": "0xd32b6582",
+      "modules": [
+        "system_dlkm/bluetooth.ko",
+        "system_dlkm/can-bcm.ko",
+        "system_dlkm/can-raw.ko",
+        "system_dlkm/ieee802154_socket.ko"
+      ]
+    },
+    "__sock_recv_timestamp": {
+      "stock_crc": "0x7b5c0af3",
+      "aosp_crc": "0xcdc149a2",
+      "modules": [
+        "system_dlkm/bluetooth.ko",
+        "system_dlkm/nfc.ko"
+      ]
+    },
+    "__sock_recv_wifi_status": {
+      "stock_crc": "0x1286e8cb",
+      "aosp_crc": "0xd80f3e2d",
+      "modules": [
+        "system_dlkm/bluetooth.ko",
+        "system_dlkm/nfc.ko"
+      ]
+    },
+    "anon_inode_getfile": {
+      "stock_crc": "0x9b54ac60",
+      "aosp_crc": "0x49b434ee",
+      "modules": [
+        "vendor_boot/gunyah_loader.ko",
+        "vendor_boot/smcinvoke_dlkm.ko",
+        "vendor_dlkm/smcinvoke_dlkm.ko"
+      ]
+    },
+    "blkdev_get_by_dev": {
+      "stock_crc": "0x9a521192",
+      "aosp_crc": "0xcf384c1c",
+      "modules": [
+        "vendor_boot/meizu_private.ko",
+        "vendor_boot/smartswap_zram.ko",
+        "vendor_dlkm/meizu_private.ko",
+        "vendor_dlkm/smartswap_zram.ko"
+      ]
+    },
+    "blkdev_put": {
+      "stock_crc": "0xae963328",
+      "aosp_crc": "0x786c891c",
+      "modules": [
+        "vendor_boot/smartswap_zram.ko",
+        "vendor_dlkm/smartswap_zram.ko"
+      ]
+    },
+    "cgroup_add_legacy_cftypes": {
+      "stock_crc": "0x689cf12a",
+      "aosp_crc": "0x2677d819",
+      "modules": [
+        "vendor_boot/smartswap_zram.ko",
+        "vendor_dlkm/smartswap_zram.ko"
+      ]
+    },
+    "cgroup_path_ns": {
+      "stock_crc": "0x29173af2",
+      "aosp_crc": "0x84c7051f",
+      "modules": [
+        "vendor_boot/msm_sysstats.ko",
+        "vendor_dlkm/msm_sysstats.ko"
+      ]
+    },
+    "cgroup_taskset_first": {
+      "stock_crc": "0x9084b6ed",
+      "aosp_crc": "0xc815fe12",
+      "modules": [
+        "vendor_boot/sched-walt.ko"
+      ]
+    },
+    "cgroup_taskset_next": {
+      "stock_crc": "0x5b3f915b",
+      "aosp_crc": "0xa23b7f66",
+      "modules": [
+        "vendor_boot/sched-walt.ko"
+      ]
+    },
+    "check_move_unevictable_pages": {
+      "stock_crc": "0x2de83642",
+      "aosp_crc": "0x6e8d0410",
+      "modules": [
+        "vendor_dlkm/msm_kgsl.ko"
+      ]
+    },
+    "cpuset_cpus_allowed": {
+      "stock_crc": "0xbb39eb34",
+      "aosp_crc": "0xd2b664ac",
+      "modules": [
+        "vendor_boot/mz_debug_vendor_hooks.ko",
+        "vendor_dlkm/mz_debug_vendor_hooks.ko"
+      ]
+    },
+    "css_next_child": {
+      "stock_crc": "0xaab846a6",
+      "aosp_crc": "0xd19a6c6f",
+      "modules": [
+        "vendor_boot/sched-walt.ko"
+      ]
+    },
+    "dma_buf_attach": {
+      "stock_crc": "0xd38a4fee",
+      "aosp_crc": "0x1c8c3c9f",
+      "modules": [
+        "vendor_boot/mem_buf.ko",
+        "vendor_boot/msm_drm.ko",
+        "vendor_boot/qseecom_dlkm.ko",
+        "vendor_boot/smcinvoke_dlkm.ko",
+        "vendor_dlkm/audpkt_ion_dlkm.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/frpc-adsprpc.ko",
+        "vendor_dlkm/msm-eva.ko",
+        "vendor_dlkm/msm_drm.ko",
+        "vendor_dlkm/msm_kgsl.ko",
+        "vendor_dlkm/msm_video.ko",
+        "vendor_dlkm/qcedev-mod_dlkm.ko",
+        "vendor_dlkm/qseecom_dlkm.ko",
+        "vendor_dlkm/smcinvoke_dlkm.ko",
+        "vendor_dlkm/spcom.ko",
+        "vendor_dlkm/ubwcp.ko"
+      ]
+    },
+    "dma_buf_begin_cpu_access": {
+      "stock_crc": "0x33a08f5c",
+      "aosp_crc": "0x4406c079",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_boot/qseecom_dlkm.ko",
+        "vendor_dlkm/audpkt_ion_dlkm.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/frpc-adsprpc.ko",
+        "vendor_dlkm/msm-eva.ko",
+        "vendor_dlkm/msm_drm.ko",
+        "vendor_dlkm/msm_video.ko",
+        "vendor_dlkm/qseecom_dlkm.ko"
+      ]
+    },
+    "dma_buf_begin_cpu_access_partial": {
+      "stock_crc": "0x4694b7ae",
+      "aosp_crc": "0xf0530291",
+      "modules": [
+        "vendor_dlkm/frpc-adsprpc.ko",
+        "vendor_dlkm/msm-eva.ko"
+      ]
+    },
+    "dma_buf_detach": {
+      "stock_crc": "0x20217a91",
+      "aosp_crc": "0x4425402e",
+      "modules": [
+        "vendor_boot/mem_buf.ko",
+        "vendor_boot/msm_drm.ko",
+        "vendor_boot/qseecom_dlkm.ko",
+        "vendor_boot/smcinvoke_dlkm.ko",
+        "vendor_dlkm/audpkt_ion_dlkm.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/frpc-adsprpc.ko",
+        "vendor_dlkm/msm-eva.ko",
+        "vendor_dlkm/msm_drm.ko",
+        "vendor_dlkm/msm_kgsl.ko",
+        "vendor_dlkm/msm_video.ko",
+        "vendor_dlkm/qcedev-mod_dlkm.ko",
+        "vendor_dlkm/qseecom_dlkm.ko",
+        "vendor_dlkm/smcinvoke_dlkm.ko",
+        "vendor_dlkm/spcom.ko",
+        "vendor_dlkm/ubwcp.ko"
+      ]
+    },
+    "dma_buf_end_cpu_access": {
+      "stock_crc": "0xc4662128",
+      "aosp_crc": "0xc82f07f0",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_boot/qseecom_dlkm.ko",
+        "vendor_dlkm/audpkt_ion_dlkm.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/frpc-adsprpc.ko",
+        "vendor_dlkm/msm-eva.ko",
+        "vendor_dlkm/msm_drm.ko",
+        "vendor_dlkm/msm_video.ko",
+        "vendor_dlkm/qseecom_dlkm.ko"
+      ]
+    },
+    "dma_buf_end_cpu_access_partial": {
+      "stock_crc": "0x10b0fab0",
+      "aosp_crc": "0x0b750434",
+      "modules": [
+        "vendor_dlkm/frpc-adsprpc.ko",
+        "vendor_dlkm/msm-eva.ko"
+      ]
+    },
+    "dma_buf_export": {
+      "stock_crc": "0x729edaad",
+      "aosp_crc": "0xf20c4b0b",
+      "modules": [
+        "vendor_boot/mem_buf_dev.ko"
+      ]
+    },
+    "dma_buf_fd": {
+      "stock_crc": "0x45000878",
+      "aosp_crc": "0x317a2244",
+      "modules": [
+        "vendor_boot/mem_buf.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/msm-eva.ko"
+      ]
+    },
+    "dma_buf_get": {
+      "stock_crc": "0x3249e44a",
+      "aosp_crc": "0xe1c6bdef",
+      "modules": [
+        "vendor_boot/mem_buf.ko",
+        "vendor_boot/qseecom_dlkm.ko",
+        "vendor_boot/smcinvoke_dlkm.ko",
+        "vendor_dlkm/audpkt_ion_dlkm.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/frpc-adsprpc.ko",
+        "vendor_dlkm/msm-eva.ko",
+        "vendor_dlkm/msm_kgsl.ko",
+        "vendor_dlkm/msm_video.ko",
+        "vendor_dlkm/qcedev-mod_dlkm.ko",
+        "vendor_dlkm/qseecom_dlkm.ko",
+        "vendor_dlkm/smcinvoke_dlkm.ko",
+        "vendor_dlkm/spcom.ko",
+        "vendor_dlkm/ubwcp.ko"
+      ]
+    },
+    "dma_buf_get_each": {
+      "stock_crc": "0x908b0ef3",
+      "aosp_crc": "0x37a35f4e",
+      "modules": [
+        "vendor_boot/minidump.ko"
+      ]
+    },
+    "dma_buf_get_flags": {
+      "stock_crc": "0x29b4501b",
+      "aosp_crc": "0x26c92687",
+      "modules": [
+        "vendor_dlkm/camera.ko"
+      ]
+    },
+    "dma_buf_map_attachment": {
+      "stock_crc": "0xc82b44af",
+      "aosp_crc": "0xb1441f23",
+      "modules": [
+        "vendor_boot/mem_buf.ko",
+        "vendor_boot/msm_drm.ko",
+        "vendor_boot/qseecom_dlkm.ko",
+        "vendor_boot/smcinvoke_dlkm.ko",
+        "vendor_dlkm/audpkt_ion_dlkm.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/frpc-adsprpc.ko",
+        "vendor_dlkm/msm-eva.ko",
+        "vendor_dlkm/msm_drm.ko",
+        "vendor_dlkm/msm_kgsl.ko",
+        "vendor_dlkm/msm_video.ko",
+        "vendor_dlkm/qcedev-mod_dlkm.ko",
+        "vendor_dlkm/qseecom_dlkm.ko",
+        "vendor_dlkm/smcinvoke_dlkm.ko",
+        "vendor_dlkm/spcom.ko",
+        "vendor_dlkm/ubwcp.ko"
+      ]
+    },
+    "dma_buf_put": {
+      "stock_crc": "0x0d9b14c2",
+      "aosp_crc": "0x819fd9a0",
+      "modules": [
+        "vendor_boot/mem_buf.ko",
+        "vendor_boot/mem_buf_dev.ko",
+        "vendor_boot/msm_drm.ko",
+        "vendor_boot/qcom_dma_heaps.ko",
+        "vendor_boot/qseecom_dlkm.ko",
+        "vendor_boot/smcinvoke_dlkm.ko",
+        "vendor_dlkm/audpkt_ion_dlkm.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/frpc-adsprpc.ko",
+        "vendor_dlkm/msm-eva.ko",
+        "vendor_dlkm/msm_drm.ko",
+        "vendor_dlkm/msm_kgsl.ko",
+        "vendor_dlkm/msm_video.ko",
+        "vendor_dlkm/qcedev-mod_dlkm.ko",
+        "vendor_dlkm/qseecom_dlkm.ko",
+        "vendor_dlkm/smcinvoke_dlkm.ko",
+        "vendor_dlkm/spcom.ko",
+        "vendor_dlkm/ubwcp.ko"
+      ]
+    },
+    "dma_buf_unmap_attachment": {
+      "stock_crc": "0x2a891bed",
+      "aosp_crc": "0x54dc2906",
+      "modules": [
+        "vendor_boot/mem_buf.ko",
+        "vendor_boot/msm_drm.ko",
+        "vendor_boot/qseecom_dlkm.ko",
+        "vendor_boot/smcinvoke_dlkm.ko",
+        "vendor_dlkm/audpkt_ion_dlkm.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/frpc-adsprpc.ko",
+        "vendor_dlkm/msm-eva.ko",
+        "vendor_dlkm/msm_drm.ko",
+        "vendor_dlkm/msm_kgsl.ko",
+        "vendor_dlkm/msm_video.ko",
+        "vendor_dlkm/qcedev-mod_dlkm.ko",
+        "vendor_dlkm/qseecom_dlkm.ko",
+        "vendor_dlkm/smcinvoke_dlkm.ko",
+        "vendor_dlkm/spcom.ko",
+        "vendor_dlkm/ubwcp.ko"
+      ]
+    },
+    "dma_buf_vmap": {
+      "stock_crc": "0x2d71c2f5",
+      "aosp_crc": "0x0e98d45b",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_boot/qseecom_dlkm.ko",
+        "vendor_dlkm/audpkt_ion_dlkm.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/msm-eva.ko",
+        "vendor_dlkm/msm_drm.ko",
+        "vendor_dlkm/msm_video.ko",
+        "vendor_dlkm/qseecom_dlkm.ko"
+      ]
+    },
+    "dma_buf_vunmap": {
+      "stock_crc": "0xf59c872e",
+      "aosp_crc": "0xdeb1c797",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_boot/qseecom_dlkm.ko",
+        "vendor_dlkm/audpkt_ion_dlkm.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/msm-eva.ko",
+        "vendor_dlkm/msm_drm.ko",
+        "vendor_dlkm/msm_video.ko",
+        "vendor_dlkm/qseecom_dlkm.ko"
+      ]
+    },
+    "drm_dev_alloc": {
+      "stock_crc": "0xfe13a738",
+      "aosp_crc": "0xfcb6d242",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_dev_put": {
+      "stock_crc": "0x94f2378f",
+      "aosp_crc": "0x5762f2f1",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_dev_register": {
+      "stock_crc": "0x181bd358",
+      "aosp_crc": "0x7ef67a65",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_dev_unregister": {
+      "stock_crc": "0x109bbc47",
+      "aosp_crc": "0x99fc2812",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_gem_create_mmap_offset": {
+      "stock_crc": "0xf43f8376",
+      "aosp_crc": "0x6155f315",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_gem_get_pages": {
+      "stock_crc": "0xf599657c",
+      "aosp_crc": "0x7bb2b1f8",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_gem_handle_create": {
+      "stock_crc": "0x3c2297ae",
+      "aosp_crc": "0x3de8eeab",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_gem_mmap": {
+      "stock_crc": "0x4d79eedf",
+      "aosp_crc": "0x90694ef5",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_gem_mmap_obj": {
+      "stock_crc": "0x66f46466",
+      "aosp_crc": "0x62be7bae",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_gem_object_init": {
+      "stock_crc": "0x80c5dae2",
+      "aosp_crc": "0x9c19c481",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_gem_object_lookup": {
+      "stock_crc": "0x931a8fca",
+      "aosp_crc": "0x1e4ed7f7",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_gem_object_release": {
+      "stock_crc": "0x262594a9",
+      "aosp_crc": "0xf527d31d",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_gem_private_object_init": {
+      "stock_crc": "0x1a12478b",
+      "aosp_crc": "0x9a5c1e53",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_gem_put_pages": {
+      "stock_crc": "0x1b620c22",
+      "aosp_crc": "0x179b8dd3",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_gem_vm_close": {
+      "stock_crc": "0x6d5f295b",
+      "aosp_crc": "0x7b3d61be",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "drm_gem_vm_open": {
+      "stock_crc": "0xe6160d64",
+      "aosp_crc": "0x579d1817",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "find_vma": {
+      "stock_crc": "0x931a87b9",
+      "aosp_crc": "0xa8f1e1ea",
+      "modules": [
+        "vendor_dlkm/frpc-adsprpc.ko",
+        "vendor_dlkm/msm_kgsl.ko"
+      ]
+    },
+    "find_vma_intersection": {
+      "stock_crc": "0x95d52c7e",
+      "aosp_crc": "0xed4b637e",
+      "modules": [
+        "vendor_dlkm/msm_kgsl.ko"
+      ]
+    },
+    "folio_wait_bit": {
+      "stock_crc": "0xe043afb8",
+      "aosp_crc": "0x5aacc70c",
+      "modules": [
+        "vendor_boot/smart_zsmalloc.ko",
+        "vendor_dlkm/smart_zsmalloc.ko"
+      ]
+    },
+    "get_unmapped_area": {
+      "stock_crc": "0x2500be9a",
+      "aosp_crc": "0x3f43f74d",
+      "modules": [
+        "vendor_dlkm/msm_kgsl.ko"
+      ]
+    },
+    "kernel_accept": {
+      "stock_crc": "0xfdd682fe",
+      "aosp_crc": "0x0e131c4a",
+      "modules": [
+        "system_dlkm/rfcomm.ko",
+        "system_dlkm/tipc.ko"
+      ]
+    },
+    "kernel_bind": {
+      "stock_crc": "0xdaeb7485",
+      "aosp_crc": "0xf28ec505",
+      "modules": [
+        "system_dlkm/l2tp_core.ko",
+        "system_dlkm/rfcomm.ko",
+        "vendor_boot/qrtr.ko"
+      ]
+    },
+    "kernel_connect": {
+      "stock_crc": "0x4ef217e8",
+      "aosp_crc": "0x6f9153a5",
+      "modules": [
+        "system_dlkm/l2tp_core.ko",
+        "system_dlkm/rfcomm.ko",
+        "vendor_boot/qti_qmi_cdev.ko",
+        "vendor_boot/qti_qmi_sensor_v2.ko",
+        "vendor_boot/slim-qcom-ngd-ctrl.ko",
+        "vendor_dlkm/cnss2.ko",
+        "vendor_dlkm/ipam.ko",
+        "vendor_dlkm/qti_qmi_cdev.ko",
+        "vendor_dlkm/qti_qmi_sensor_v2.ko",
+        "vendor_dlkm/slim-qcom-ngd-ctrl.ko"
+      ]
+    },
+    "kernel_getsockname": {
+      "stock_crc": "0x843b587f",
+      "aosp_crc": "0x4a997980",
+      "modules": [
+        "vendor_boot/qmi_helpers.ko",
+        "vendor_boot/qrtr.ko",
+        "vendor_dlkm/qmi_helpers.ko"
+      ]
+    },
+    "kernel_listen": {
+      "stock_crc": "0xb39f0f0a",
+      "aosp_crc": "0x564aa2e8",
+      "modules": [
+        "system_dlkm/rfcomm.ko",
+        "system_dlkm/tipc.ko"
+      ]
+    },
+    "kernel_recvmsg": {
+      "stock_crc": "0xe0286477",
+      "aosp_crc": "0xed5d2c06",
+      "modules": [
+        "vendor_boot/qmi_helpers.ko",
+        "vendor_boot/qrtr.ko",
+        "vendor_dlkm/qmi_helpers.ko"
+      ]
+    },
+    "kernel_sendmsg": {
+      "stock_crc": "0x2a9baff2",
+      "aosp_crc": "0xb240b296",
+      "modules": [
+        "system_dlkm/hidp.ko",
+        "system_dlkm/rfcomm.ko",
+        "system_dlkm/tipc.ko",
+        "vendor_boot/qmi_helpers.ko",
+        "vendor_boot/qrtr.ko",
+        "vendor_dlkm/qmi_helpers.ko"
+      ]
+    },
+    "kernel_sock_shutdown": {
+      "stock_crc": "0xfe212d78",
+      "aosp_crc": "0xbb70ed39",
+      "modules": [
+        "system_dlkm/l2tp_core.ko",
+        "system_dlkm/tipc.ko"
+      ]
+    },
+    "kernfs_find_and_get_ns": {
+      "stock_crc": "0xa6a9966a",
+      "aosp_crc": "0xd98d9801",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "kernfs_notify": {
+      "stock_crc": "0xbd98dd45",
+      "aosp_crc": "0xd295b501",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "kernfs_put": {
+      "stock_crc": "0x19425c39",
+      "aosp_crc": "0x68fc7e58",
+      "modules": [
+        "vendor_boot/msm_drm.ko",
+        "vendor_dlkm/msm_drm.ko"
+      ]
+    },
+    "mem_cgroup_from_id": {
+      "stock_crc": "0x887c06f1",
+      "aosp_crc": "0xd0c2ea0e",
+      "modules": [
+        "vendor_boot/smartswap_zram.ko",
+        "vendor_dlkm/smartswap_zram.ko"
+      ]
+    },
+    "memory_cgrp_subsys": {
+      "stock_crc": "0x9a259151",
+      "aosp_crc": "0x06703019",
+      "modules": [
+        "vendor_boot/smartswap_zram.ko",
+        "vendor_dlkm/smartswap_zram.ko"
+      ]
+    },
+    "of_css": {
+      "stock_crc": "0xea31eae4",
+      "aosp_crc": "0x53833923",
+      "modules": [
+        "vendor_boot/smartswap_zram.ko",
+        "vendor_dlkm/smartswap_zram.ko"
+      ]
+    },
+    "page_endio": {
+      "stock_crc": "0xf9614fa6",
+      "aosp_crc": "0x12cbd911",
+      "modules": [
+        "vendor_boot/smartswap_zram.ko",
+        "vendor_dlkm/smartswap_zram.ko"
+      ]
+    },
+    "reclaim_shmem_address_space": {
+      "stock_crc": "0x95f126fb",
+      "aosp_crc": "0xba46e5fb",
+      "modules": [
+        "vendor_dlkm/msm_kgsl.ko"
+      ]
+    },
+    "register_shrinker": {
+      "stock_crc": "0xc7127939",
+      "aosp_crc": "0x63c8b495",
+      "modules": [
+        "vendor_boot/qcom_dma_heaps.ko",
+        "vendor_boot/qcom_iommu_util.ko",
+        "vendor_boot/smart_zsmalloc.ko",
+        "vendor_dlkm/msm_kgsl.ko",
+        "vendor_dlkm/smart_zsmalloc.ko"
+      ]
+    },
+    "set_blocksize": {
+      "stock_crc": "0x8bd9cef8",
+      "aosp_crc": "0x77df292b",
+      "modules": [
+        "vendor_boot/meizu_private.ko",
+        "vendor_boot/smartswap_zram.ko",
+        "vendor_dlkm/meizu_private.ko",
+        "vendor_dlkm/smartswap_zram.ko"
+      ]
+    },
+    "shmem_file_setup": {
+      "stock_crc": "0xca020392",
+      "aosp_crc": "0xe030574b",
+      "modules": [
+        "vendor_dlkm/msm_kgsl.ko"
+      ]
+    },
+    "shmem_read_mapping_page_gfp": {
+      "stock_crc": "0xdaa6a1e6",
+      "aosp_crc": "0x97b9e11b",
+      "modules": [
+        "vendor_dlkm/msm_kgsl.ko"
+      ]
+    },
+    "simple_attr_open": {
+      "stock_crc": "0x641cfe93",
+      "aosp_crc": "0x70d5e5c7",
+      "modules": [
+        "system_dlkm/bluetooth.ko",
+        "vendor_boot/adsp_sleepmon.ko",
+        "vendor_boot/cdsprm.ko",
+        "vendor_boot/charger-ulog-glink.ko",
+        "vendor_boot/clk-qcom.ko",
+        "vendor_boot/debug-regulator.ko",
+        "vendor_boot/gh_ctrl.ko",
+        "vendor_boot/icc-debug.ko",
+        "vendor_boot/qcom-hv-haptics.ko",
+        "vendor_boot/qcom_iommu_debug.ko",
+        "vendor_boot/spmi-pmic-arb.ko",
+        "vendor_boot/sys_pm_vx.ko",
+        "vendor_dlkm/adsp_sleepmon.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/cdsprm.ko",
+        "vendor_dlkm/charger-ulog-glink.ko",
+        "vendor_dlkm/gh_ctrl.ko",
+        "vendor_dlkm/msm-eva.ko",
+        "vendor_dlkm/msm_kgsl.ko",
+        "vendor_dlkm/qcom-hv-haptics.ko",
+        "vendor_dlkm/qcom_iommu_debug.ko",
+        "vendor_dlkm/sys_pm_vx.ko",
+        "vendor_dlkm/ubwcp.ko"
+      ]
+    },
+    "simple_attr_read": {
+      "stock_crc": "0x62f21ac5",
+      "aosp_crc": "0x2045fc18",
+      "modules": [
+        "vendor_dlkm/camera.ko"
+      ]
+    },
+    "simple_attr_release": {
+      "stock_crc": "0x5a301614",
+      "aosp_crc": "0x64e1a89d",
+      "modules": [
+        "system_dlkm/bluetooth.ko",
+        "vendor_boot/adsp_sleepmon.ko",
+        "vendor_boot/cdsprm.ko",
+        "vendor_boot/charger-ulog-glink.ko",
+        "vendor_boot/clk-qcom.ko",
+        "vendor_boot/debug-regulator.ko",
+        "vendor_boot/gh_ctrl.ko",
+        "vendor_boot/icc-debug.ko",
+        "vendor_boot/qcom-hv-haptics.ko",
+        "vendor_boot/qcom_iommu_debug.ko",
+        "vendor_boot/spmi-pmic-arb.ko",
+        "vendor_boot/sys_pm_vx.ko",
+        "vendor_dlkm/adsp_sleepmon.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/cdsprm.ko",
+        "vendor_dlkm/charger-ulog-glink.ko",
+        "vendor_dlkm/gh_ctrl.ko",
+        "vendor_dlkm/msm-eva.ko",
+        "vendor_dlkm/msm_kgsl.ko",
+        "vendor_dlkm/qcom-hv-haptics.ko",
+        "vendor_dlkm/qcom_iommu_debug.ko",
+        "vendor_dlkm/sys_pm_vx.ko",
+        "vendor_dlkm/ubwcp.ko"
+      ]
+    },
+    "simple_attr_write": {
+      "stock_crc": "0xd8684bf4",
+      "aosp_crc": "0x1cab394e",
+      "modules": [
+        "vendor_dlkm/camera.ko"
+      ]
+    },
+    "simple_open": {
+      "stock_crc": "0xf515b20c",
+      "aosp_crc": "0xfc86e386",
+      "modules": [
+        "system_dlkm/bluetooth.ko",
+        "vendor_boot/cpufreq_stats_scmi_v2.ko",
+        "vendor_boot/debug-regulator.ko",
+        "vendor_boot/minidump.ko",
+        "vendor_boot/msm-mmrm.ko",
+        "vendor_boot/msm_drm.ko",
+        "vendor_boot/msm_hw_fence.ko",
+        "vendor_boot/qcom-hv-haptics.ko",
+        "vendor_boot/qcom_aoss.ko",
+        "vendor_boot/qcom_iommu_debug.ko",
+        "vendor_boot/qcom_ipc_logging.ko",
+        "vendor_boot/qti-regmap-debugfs.ko",
+        "vendor_boot/synx-driver.ko",
+        "vendor_boot/tmecom-intf.ko",
+        "vendor_dlkm/camera.ko",
+        "vendor_dlkm/cpufreq_stats_scmi_v2.ko",
+        "vendor_dlkm/cs35l43_dlkm.ko",
+        "vendor_dlkm/frpc-adsprpc.ko",
+        "vendor_dlkm/msm-mmrm.ko",
+        "vendor_dlkm/msm_drm.ko",
+        "vendor_dlkm/msm_hw_fence.ko",
+        "vendor_dlkm/msm_kgsl.ko",
+        "vendor_dlkm/msm_video.ko",
+        "vendor_dlkm/qcedev-mod_dlkm.ko",
+        "vendor_dlkm/qcom-hv-haptics.ko",
+        "vendor_dlkm/qcom_iommu_debug.ko",
+        "vendor_dlkm/qcrypto-msm_dlkm.ko",
+        "vendor_dlkm/synx-driver.ko"
+      ]
+    },
+    "sock_create_kern": {
+      "stock_crc": "0x8379ca93",
+      "aosp_crc": "0x147b171c",
+      "modules": [
+        "system_dlkm/l2tp_core.ko",
+        "system_dlkm/rfcomm.ko",
+        "system_dlkm/tipc.ko",
+        "vendor_boot/qmi_helpers.ko",
+        "vendor_boot/qrtr.ko",
+        "vendor_dlkm/qmi_helpers.ko"
+      ]
+    },
+    "sock_recvmsg": {
+      "stock_crc": "0x300abea6",
+      "aosp_crc": "0x350084ff",
+      "modules": [
+        "system_dlkm/tipc.ko"
+      ]
+    },
+    "sock_register": {
+      "stock_crc": "0x12d6dab1",
+      "aosp_crc": "0xcb131c31",
+      "modules": [
+        "system_dlkm/bluetooth.ko",
+        "system_dlkm/can.ko",
+        "system_dlkm/ieee802154_socket.ko",
+        "system_dlkm/nfc.ko",
+        "system_dlkm/pppox.ko",
+        "system_dlkm/tipc.ko",
+        "vendor_boot/qrtr.ko"
+      ]
+    },
+    "sock_release": {
+      "stock_crc": "0x836f9b4f",
+      "aosp_crc": "0x6369852b",
+      "modules": [
+        "system_dlkm/l2tp_core.ko",
+        "system_dlkm/rfcomm.ko",
+        "system_dlkm/tipc.ko",
+        "vendor_boot/cfg80211.ko",
+        "vendor_boot/qmi_helpers.ko",
+        "vendor_boot/qrtr.ko",
+        "vendor_dlkm/cfg80211.ko",
+        "vendor_dlkm/qmi_helpers.ko"
+      ]
+    },
+    "sockfd_lookup": {
+      "stock_crc": "0xaa47979a",
+      "aosp_crc": "0x36c8b5ac",
+      "modules": [
+        "system_dlkm/hidp.ko",
+        "system_dlkm/l2tp_core.ko"
+      ]
+    },
+    "sync_blockdev": {
+      "stock_crc": "0x4b6c02ca",
+      "aosp_crc": "0x984592af",
+      "modules": [
+        "vendor_boot/smartswap_zram.ko",
+        "vendor_dlkm/smartswap_zram.ko"
+      ]
+    },
+    "try_to_free_mem_cgroup_pages": {
+      "stock_crc": "0xcf48e54d",
+      "aosp_crc": "0x3de80962",
+      "modules": [
+        "vendor_boot/smartswap_zram.ko",
+        "vendor_dlkm/smartswap_zram.ko"
+      ]
+    },
+    "unregister_shrinker": {
+      "stock_crc": "0x064953ef",
+      "aosp_crc": "0x7f691249",
+      "modules": [
+        "vendor_boot/qcom_iommu_util.ko",
+        "vendor_boot/smart_zsmalloc.ko",
+        "vendor_dlkm/msm_kgsl.ko",
+        "vendor_dlkm/smart_zsmalloc.ko"
+      ]
+    },
+    "vlan_ioctl_set": {
+      "stock_crc": "0xc550cfda",
+      "aosp_crc": "0x2532dd75",
+      "modules": [
+        "system_dlkm/8021q.ko"
+      ]
+    }
+  },
+  "missing_symbols_in_aosp_head": {
+    "__tracepoint_android_vh_binder_alloc": {
+      "stock_crc": "0x660b2077",
+      "hardware_critical": false,
+      "modules": [
+        "vendor_boot/binder_info.ko"
+      ]
+    },
+    "__tracepoint_android_vh_binder_ioctl": {
+      "stock_crc": "0x939213c7",
+      "hardware_critical": false,
+      "modules": [
+        "vendor_boot/binder_info.ko"
+      ]
+    },
+    "__tracepoint_android_vh_extfrag_for_order": {
+      "stock_crc": "0xf18a8605",
+      "hardware_critical": false,
+      "modules": [
+        "vendor_boot/mz_compaction_opt.ko",
+        "vendor_dlkm/mz_compaction_opt.ko"
+      ]
+    },
+    "__tracepoint_android_vh_memcg_filepages_protect": {
+      "stock_crc": "0x43247242",
+      "hardware_critical": false,
+      "modules": [
+        "vendor_boot/mz_mm_protect.ko",
+        "vendor_dlkm/mz_mm_protect.ko"
+      ]
+    },
+    "__tracepoint_android_vh_memcg_protect_lru_gen_add_folio": {
+      "stock_crc": "0x950b97e5",
+      "hardware_critical": false,
+      "modules": [
+        "vendor_boot/mz_mm_protect.ko",
+        "vendor_dlkm/mz_mm_protect.ko"
+      ]
+    },
+    "__tracepoint_android_vh_mm_vip_alloc_harder": {
+      "stock_crc": "0x5fa42822",
+      "hardware_critical": false,
+      "modules": [
+        "vendor_boot/mz_mm_vip.ko",
+        "vendor_dlkm/mz_mm_vip.ko"
+      ]
+    },
+    "__tracepoint_android_vh_mm_vip_alloc_harder_stat": {
+      "stock_crc": "0xcdc9d57b",
+      "hardware_critical": false,
+      "modules": [
+        "vendor_boot/mz_mm_vip.ko",
+        "vendor_dlkm/mz_mm_vip.ko"
+      ]
+    },
+    "__tracepoint_android_vh_mm_vip_kvmalloc": {
+      "stock_crc": "0x931a5f24",
+      "hardware_critical": false,
+      "modules": [
+        "vendor_boot/mz_mm_vip.ko",
+        "vendor_dlkm/mz_mm_vip.ko"
+      ]
+    },
+    "__tracepoint_android_vh_smartzram_tune_swappiness": {
+      "stock_crc": "0x1523d65f",
+      "hardware_critical": false,
+      "modules": [
+        "vendor_boot/smartswap_zram.ko",
+        "vendor_dlkm/smartswap_zram.ko"
+      ]
+    },
+    "__tracepoint_android_vh_tune_watermark_ratio": {
+      "stock_crc": "0x9ece3f24",
+      "hardware_critical": false,
+      "modules": [
+        "vendor_boot/mz_watermark_opt.ko",
+        "vendor_dlkm/mz_watermark_opt.ko"
+      ]
+    },
+    "__tracepoint_android_vh_watermark_scale_factor": {
+      "stock_crc": "0x44960d1c",
+      "hardware_critical": false,
+      "modules": [
+        "vendor_boot/mz_watermark_opt.ko",
+        "vendor_dlkm/mz_watermark_opt.ko"
+      ]
+    },
+    "mem_cgroup_id_put2": {
+      "stock_crc": "0x72e5c410",
+      "hardware_critical": false,
+      "modules": [
+        "vendor_boot/smartswap_zram.ko",
+        "vendor_dlkm/smartswap_zram.ko"
+      ]
+    },
+    "pm_system_irq_wakeup": {
+      "stock_crc": "0x9becc101",
+      "hardware_critical": true,
+      "modules": [
+        "vendor_boot/qcom_glink.ko",
+        "vendor_dlkm/qca_cld3_kiwi_v2.ko",
+        "vendor_dlkm/qcom_glink.ko"
+      ]
+    },
+    "scsi_execute_cmd_len": {
+      "stock_crc": "0xe7b70e80",
+      "hardware_critical": true,
+      "modules": [
+        "vendor_boot/ufs_qcom.ko"
+      ]
+    },
+    "wait_spam_info": {
+      "stock_crc": "0x337267f8",
+      "hardware_critical": false,
+      "modules": [
+        "vendor_boot/binder_info.ko"
+      ]
+    }
+  }
+}
