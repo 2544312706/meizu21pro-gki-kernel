@@ -51,7 +51,17 @@
  EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_freeze_whether_wake);
 --- a/mm/vmscan.c
 +++ b/mm/vmscan.c
-@@ -3233,6 +3233,7 @@
+@@ -2757,7 +2757,9 @@
+ 	memalloc_noreclaim_restore(noreclaim_flag);
+ 
+ 	return nr_reclaimed;
+ }
++EXPORT_SYMBOL_GPL(reclaim_pages);
++EXPORT_TRACEPOINT_SYMBOL_GPL(mm_vmscan_kswapd_wake);
+ 
+ static unsigned long shrink_list(enum lru_list lru, unsigned long nr_to_scan,
+ 				 struct lruvec *lruvec, struct scan_control *sc)
+@@ -3233,6 +3235,7 @@
  
  	swappiness = mem_cgroup_swappiness(memcg);
  	trace_android_vh_tune_swappiness(&swappiness);

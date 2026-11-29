@@ -21,8 +21,41 @@ def align_up(val: int, align: int) -> int:
     return ((val + align - 1) // align) * align
 
 
-def build_unsigned_avb_boot(boot_body: bytes, partition_size: int) -> bytes:
-    """Append a valid unsigned AVB0 hash descriptor + AVBf footer matching partition_size."""
+def extract_stock_avb_metadata(stock: bytes) -> tuple[int, int, bytes]:
+    """Extract (rollback_index, rollback_index_location, extra_descriptors) from stock AVB0 footer.
+
+    Preserving stock rollback_index and AvbPropertyDescriptors (especially
+    com.android.build.boot.os_version and com.android.build.boot.security_patch)
+    is mandatory on Meizu 21 Pro / Android 14: ABL passes the footer SPL to QTEE
+    KeyMint, and omitting security_patch drops SPL from 0x297A (2023-10-05) to
+    0x17A (2023-10-00), causing KeyMint to refuse metadata-key unwrap and
+    fs_mgr_mount_all to fall back to Recovery.
+    """
+    if len(stock) < 64 or stock[-64:-60] != b"AVBf":
+        return 0, 0, b""
+    _, _, _, _, vb_off, vb_sz = struct.unpack(">4sIIQQQ", stock[-64:-28])
+    if vb_off + vb_sz > len(stock) - 64 or stock[vb_off : vb_off + 4] != b"AVB0":
+        return 0, 0, b""
+    vb = stock[vb_off : vb_off + vb_sz]
+    auth_sz, aux_sz = struct.unpack(">QQ", vb[12:28])
+    desc_off, desc_sz = struct.unpack(">QQ", vb[96:112])
+    rb_idx, _flags, rb_loc = struct.unpack(">QII", vb[112:128])
+    aux = vb[256 + auth_sz : 256 + auth_sz + aux_sz]
+    extra = bytearray()
+    pos = desc_off
+    end = desc_off + desc_sz
+    while pos + 16 <= end:
+        tag, nb = struct.unpack(">QQ", aux[pos : pos + 16])
+        entry = aux[pos : pos + 16 + nb]
+        if tag != 2:  # Preserve all non-hash descriptors (e.g. AvbPropertyDescriptor tag=0)
+            extra.extend(entry)
+        pos += 16 + nb
+    return rb_idx, rb_loc, bytes(extra)
+
+
+def build_unsigned_avb_boot(boot_body: bytes, partition_size: int, stock: bytes = b"") -> bytes:
+    """Append a valid unsigned AVB0 hash descriptor + stock AVB properties + AVBf footer."""
+    rb_idx, rb_loc, extra_descs = extract_stock_avb_metadata(stock)
     salt = hashlib.sha256(b"meizu21pro-sukisu-gki-boot").digest()
     digest = hashlib.sha256(salt + boot_body).digest()
     part_name = b"boot"
@@ -42,12 +75,12 @@ def build_unsigned_avb_boot(boot_body: bytes, partition_size: int) -> bytes:
     desc_payload = desc_fixed + part_name + salt + digest
     pad_len = align_up(len(desc_payload), 8) - len(desc_payload)
     desc_payload += b"\x00" * pad_len
-    descriptor = struct.pack(">QQ", 2, len(desc_payload)) + desc_payload
+    hash_descriptor = struct.pack(">QQ", 2, len(desc_payload)) + desc_payload
 
-    aux_block = descriptor
-    aux_block += b"\x00" * (align_up(len(aux_block), 64) - len(aux_block))
+    all_descriptors = hash_descriptor + extra_descs
+    aux_block = all_descriptors + b"\x00" * (align_up(len(all_descriptors), 64) - len(all_descriptors))
 
-    # 256-byte AvbVBMetaImageHeader (algo=0 NONE, flags=0)
+    # 256-byte AvbVBMetaImageHeader (algo=0 NONE, flags=0, preserving stock rollback_index)
     release = b"avbtool 1.3.0"
     release_padded = release + b"\x00" * (48 - len(release))
     header = struct.pack(
@@ -62,10 +95,10 @@ def build_unsigned_avb_boot(boot_body: bytes, partition_size: int) -> bytes:
         0, 0,  # sig offset/size
         0, 0,  # pk offset/size
         0, 0,  # pk_meta offset/size
-        0, len(descriptor),  # descriptors offset/size
-        0,  # rollback_index
+        0, len(all_descriptors),  # descriptors offset/size
+        rb_idx,  # rollback_index (preserved from stock)
         0,  # flags
-        0,  # rollback_index_location
+        rb_loc,  # rollback_index_location
         release_padded,
         b"\x00" * 80,
     )
@@ -125,8 +158,8 @@ def repack(stock_boot: Path, kernel_image: Path, out_boot: Path, with_unsigned_a
         raise ValueError(f"New boot body ({len(boot_body)} bytes) too large for stock partition ({partition_size} bytes)")
 
     if with_unsigned_avb:
-        final_bytes = build_unsigned_avb_boot(boot_body, partition_size)
-        mode = f"unsigned AVB0 SHA256 footer (padded to {partition_size}B)"
+        final_bytes = build_unsigned_avb_boot(boot_body, partition_size, stock=stock)
+        mode = f"unsigned AVB0 SHA256 footer + stock AVB props (padded to {partition_size}B)"
     else:
         final_bytes = boot_body
         mode = f"clean stripped Header v4 (no stale AVB footer, {len(final_bytes)}B)"

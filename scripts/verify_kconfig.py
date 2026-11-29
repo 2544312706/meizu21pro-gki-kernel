@@ -11,15 +11,22 @@ REQUIRED = {
     "CONFIG_KSU_SUSFS": "y",
     "CONFIG_KALLSYMS": "y",
     "CONFIG_KALLSYMS_ALL": "y",
-    # Core KMI / ABI
+    # Core KMI / ABI & stock layout alignment
     "CONFIG_MODVERSIONS": "y",
     "CONFIG_CFI_CLANG": "y",
     "CONFIG_KASAN_HW_TAGS": "y",
     "CONFIG_ANDROID_VENDOR_OEM_DATA": "y",
-    # Must be disabled (system_dlkm sigs, custom exports, external Wi-Fi & SmartSwap)
+    "CONFIG_DEBUG_INFO_BTF": "y",
+    "CONFIG_TMPFS_XATTR": "y",
+    "CONFIG_TMPFS_POSIX_ACL": "y",
+    # Must be disabled (system_dlkm sigs, custom exports, mm_struct/PG_* alignment, external Wi-Fi & SmartSwap)
+    "CONFIG_LOCALVERSION_AUTO": "n",
     "CONFIG_MODULE_SIG_PROTECT": "n",
     "CONFIG_MODULE_SIG_FORCE": "n",
     "CONFIG_TRIM_UNUSED_KSYMS": "n",
+    "CONFIG_DAMON": "n",
+    "CONFIG_BLK_CGROUP_IOPRIO": "n",
+    "CONFIG_PANIC_ON_OOPS": "n",
     "CONFIG_CFG80211": "n",
     "CONFIG_ZRAM": "n",
     "CONFIG_ZSMALLOC": "n",

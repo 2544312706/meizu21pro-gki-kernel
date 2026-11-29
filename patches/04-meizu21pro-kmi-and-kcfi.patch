@@ -1,0 +1,127 @@
+From: KernelGKI <kernelgki@local>
+Subject: [PATCH 4/4] meizu21Pro: add remaining 12 vendor KMI shims and kCFI type hashes
+
+Export the 12 remaining Meizu 21 Pro 12.7.0.0A vendor_boot/vendor_dlkm symbols
+(11 vendor hooks + wait_spam_info) so all 696 stock modules load with zero
+missing symbols, and remove static from shrink_slab / mem_cgroup_id_remove so
+Clang emits inline kCFI type hashes (0xc3b4beac / 0x7180a14e) expected by
+mz_kshrink_slabd.ko and smartswap_zram.ko indirect calls.
+
+---
+ drivers/android/vendor_hooks.c | 15 +++++++++++++++
+ include/trace/hooks/binder.h   |  8 ++++++++
+ include/trace/hooks/mm.h       | 29 +++++++++++++++++++++++++++++
+ mm/memcontrol.c                |  3 ++-
+ mm/vmscan.c                    |  3 ++-
+ 5 files changed, 56 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/android/vendor_hooks.c b/drivers/android/vendor_hooks.c
+index 954dcb183..c2188ed43 100644
+--- a/drivers/android/vendor_hooks.c
++++ b/drivers/android/vendor_hooks.c
+@@ -349,3 +349,18 @@ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_mm_compaction_begin);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_mm_compaction_end);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_bus_iommu_probe);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_filemap_get_folio);
++
++/* MZ21PRO_KMI_SHIM: Meizu 21 Pro vendor hook exports + wait_spam_info */
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_binder_alloc);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_binder_ioctl);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_extfrag_for_order);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_memcg_filepages_protect);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_memcg_protect_lru_gen_add_folio);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_mm_vip_alloc_harder);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_mm_vip_alloc_harder_stat);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_mm_vip_kvmalloc);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_ra_tuning_max_page);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_tune_watermark_ratio);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_watermark_scale_factor);
++unsigned long wait_spam_info;
++EXPORT_SYMBOL(wait_spam_info);
+diff --git a/include/trace/hooks/binder.h b/include/trace/hooks/binder.h
+index 216b5645d..58d438744 100644
+--- a/include/trace/hooks/binder.h
++++ b/include/trace/hooks/binder.h
+@@ -118,6 +118,14 @@ DECLARE_HOOK(android_vh_binder_free_buf,
+ 		struct binder_buffer *buffer),
+ 	TP_ARGS(proc, thread, buffer));
+ 
++/* MZ21PRO_KMI_SHIM: Meizu 21 Pro vendor hooks */
++DECLARE_HOOK(android_vh_binder_alloc,
++	TP_PROTO(void *unused),
++	TP_ARGS(unused));
++DECLARE_HOOK(android_vh_binder_ioctl,
++	TP_PROTO(void *unused),
++	TP_ARGS(unused));
++
+ #endif /* _TRACE_HOOK_BINDER_H */
+ /* This part must be outside protection */
+ #include <trace/define_trace.h>
+diff --git a/include/trace/hooks/mm.h b/include/trace/hooks/mm.h
+index 7fa0e6576..53f79a2fc 100644
+--- a/include/trace/hooks/mm.h
++++ b/include/trace/hooks/mm.h
+@@ -169,6 +169,35 @@ DECLARE_HOOK(android_vh_mm_alloc_pages_may_oom_exit,
+ DECLARE_HOOK(android_vh_adjust_kvmalloc_flags,
+ 	TP_PROTO(unsigned int order, gfp_t *alloc_flags),
+ 	TP_ARGS(order, alloc_flags));
++/* MZ21PRO_KMI_SHIM: Meizu 21 Pro vendor hooks */
++DECLARE_HOOK(android_vh_extfrag_for_order,
++	TP_PROTO(void *unused),
++	TP_ARGS(unused));
++DECLARE_HOOK(android_vh_memcg_filepages_protect,
++	TP_PROTO(void *unused),
++	TP_ARGS(unused));
++DECLARE_HOOK(android_vh_memcg_protect_lru_gen_add_folio,
++	TP_PROTO(void *unused),
++	TP_ARGS(unused));
++DECLARE_HOOK(android_vh_mm_vip_alloc_harder,
++	TP_PROTO(void *unused),
++	TP_ARGS(unused));
++DECLARE_HOOK(android_vh_mm_vip_alloc_harder_stat,
++	TP_PROTO(void *unused),
++	TP_ARGS(unused));
++DECLARE_HOOK(android_vh_mm_vip_kvmalloc,
++	TP_PROTO(void *unused),
++	TP_ARGS(unused));
++DECLARE_HOOK(android_vh_ra_tuning_max_page,
++	TP_PROTO(void *unused),
++	TP_ARGS(unused));
++DECLARE_HOOK(android_vh_tune_watermark_ratio,
++	TP_PROTO(void *unused),
++	TP_ARGS(unused));
++DECLARE_HOOK(android_vh_watermark_scale_factor,
++	TP_PROTO(void *unused),
++	TP_ARGS(unused));
++
+ #endif /* _TRACE_HOOK_MM_H */
+ 
+ /* This part must be outside protection */
+diff --git a/mm/memcontrol.c b/mm/memcontrol.c
+index cb9289925..fe691b68b 100644
+--- a/mm/memcontrol.c
++++ b/mm/memcontrol.c
+@@ -5149,7 +5149,8 @@ static struct cftype mem_cgroup_legacy_files[] = {
+ 
+ static DEFINE_IDR(mem_cgroup_idr);
+ 
+-static void mem_cgroup_id_remove(struct mem_cgroup *memcg)
++void mem_cgroup_id_remove(struct mem_cgroup *memcg);
++void mem_cgroup_id_remove(struct mem_cgroup *memcg)
+ {
+ 	if (memcg->id.id > 0) {
+ 		trace_android_vh_mem_cgroup_id_remove(memcg);
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 001767ecf..81878f72e 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -987,7 +987,8 @@ static unsigned long shrink_slab_memcg(gfp_t gfp_mask, int nid,
+  *
+  * Returns the number of reclaimed slab objects.
+  */
+-static unsigned long shrink_slab(gfp_t gfp_mask, int nid,
++unsigned long shrink_slab(gfp_t gfp_mask, int nid, struct mem_cgroup *memcg, int priority);
++unsigned long shrink_slab(gfp_t gfp_mask, int nid,
+ 				 struct mem_cgroup *memcg,
+ 				 int priority)
+ {

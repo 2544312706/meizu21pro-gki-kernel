@@ -56,6 +56,19 @@ CONFIG_BT_QCA=m
 CONFIG_BT_HCIUART=m
 CONFIG_NFC=m
 
+# --- Stock-aligned kernel identity, KMI layout & diagnostic safety ---
+CONFIG_LOCALVERSION="-android14-11-maybe-dirty"
+# CONFIG_LOCALVERSION_AUTO is not set
+CONFIG_TMPFS_XATTR=y
+CONFIG_TMPFS_POSIX_ACL=y
+# CONFIG_DAMON is not set
+# CONFIG_BLK_CGROUP_IOPRIO is not set
+# CONFIG_PANIC_ON_OOPS is not set
+# CONFIG_SECURITY_DMESG_RESTRICT is not set
+CONFIG_PANIC_TIMEOUT=30
+CONFIG_DEBUG_INFO_BTF=y
+CONFIG_DEBUG_INFO_BTF_MODULES=y
+
 # --- Disable LTO for fast reproducible builds (matches stock CONFIG_LTO_NONE=y & kCFI without LTO) ---
 CONFIG_LTO_NONE=y
 # CONFIG_LTO_CLANG_THIN is not set
