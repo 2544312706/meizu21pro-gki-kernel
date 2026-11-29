@@ -1,0 +1,116 @@
+From: KernelGKI <kernelgki@local>
+Subject: [PATCH 5/5] susfs: optimize readdir/maps hotpaths and silence default boot logging
+
+1. fs/readdir.c: short-circuit fillonedir/filldir/filldir64/compat_fill*dir
+   with susfs_is_current_app_uid() before ilookup()/iput() so system/root
+   processes (uid % 100000 < 10000) never contend on inode_hash_lock.
+2. fs/proc/task_mmu.c: guard susfs_sus_kstat_spoof_show_map_vma() in
+   show_map_vma() with susfs_is_current_app_uid() and the O(1)
+   susfs_is_inode_sus_kstat() bit check (matching fs/stat.c & fs/proc/fd.c).
+3. fs/susfs.c: default susfs_is_log_enabled static key to FALSE (still
+   runtime toggleable via ksu_susfs enable_log 1/0) so hot-path SUSFS_LOGI
+   calls compile to NOPs out of the box and do not wake logd; also define
+   missing SUSFS_LOGI_RL/SUSFS_LOGE_RL stubs in the #else branch.
+
+Zero include/ edits; zero KMI/ABI/kCFI impact.
+---
+diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
+index e590c19..349236f 100644
+--- a/fs/proc/task_mmu.c
++++ b/fs/proc/task_mmu.c
+@@ -278,6 +278,7 @@
+ }
+ 
+ #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
+ extern void susfs_sus_kstat_spoof_show_map_vma(struct inode *inode, dev_t *out_dev, unsigned long *out_ino);
+ #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+ #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+@@ -327,7 +328,11 @@ show_map_vma(struct seq_file *m, struct vm_area_struct *vma)
+ 		ino = inode->i_ino;
+ 		pgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;
+ #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+-		susfs_sus_kstat_spoof_show_map_vma(inode, &dev, &ino);
++		if (susfs_is_current_app_uid()) {
++			bool is_fuse = false;
++			if (susfs_is_inode_sus_kstat(inode, &is_fuse))
++				susfs_sus_kstat_spoof_show_map_vma(inode, &dev, &ino);
++		}
+ #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+ 	}
+ 
+diff --git a/fs/readdir.c b/fs/readdir.c
+index ece7b3f..22d17ab 100644
+--- a/fs/readdir.c
++++ b/fs/readdir.c
+@@ -172,6 +172,8 @@ struct readdir_callback {
+ 		return false;
+ 	}
+ #ifdef CONFIG_KSU_SUSFS_SUS_PATH
++	if (!susfs_is_current_app_uid())
++		goto orig_flow;
+ 	inode = ilookup(buf->sb, ino);
+ 	if (!inode) {
+ 		goto orig_flow;
+@@ -280,6 +282,8 @@ struct getdents_callback {
+ 		return false;
+ 
+ #ifdef CONFIG_KSU_SUSFS_SUS_PATH
++	if (!susfs_is_current_app_uid())
++		goto orig_flow;
+ 	inode = ilookup(buf->sb, ino);
+ 	if (!inode) {
+ 		goto orig_flow;
+@@ -384,6 +388,8 @@ struct getdents_callback64 {
+ 		return false;
+ 
+ #ifdef CONFIG_KSU_SUSFS_SUS_PATH
++	if (!susfs_is_current_app_uid())
++		goto orig_flow;
+ 	inode = ilookup(buf->sb, ino);
+ 	if (!inode) {
+ 		goto orig_flow;
+@@ -495,6 +501,8 @@ struct compat_readdir_callback {
+ 		return false;
+ 	}
+ #ifdef CONFIG_KSU_SUSFS_SUS_PATH
++	if (!susfs_is_current_app_uid())
++		goto orig_flow;
+ 	inode = ilookup(buf->sb, ino);
+ 	if (!inode) {
+ 		goto orig_flow;
+@@ -596,6 +604,8 @@ struct compat_getdents_callback {
+ 	if (prev_reclen && signal_pending(current))
+ 		return false;
+ #ifdef CONFIG_KSU_SUSFS_SUS_PATH
++	if (!susfs_is_current_app_uid())
++		goto orig_flow;
+ 	inode = ilookup(buf->sb, ino);
+ 	if (!inode) {
+ 		goto orig_flow;
+diff --git a/fs/susfs.c b/fs/susfs.c
+index 1f9be44..4ed0b83 100644
+--- a/fs/susfs.c
++++ b/fs/susfs.c
+@@ -37,14 +37,16 @@ extern int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt);
+ extern struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt);
+ 
+ #ifdef CONFIG_KSU_SUSFS_ENABLE_LOG
+-DEFINE_STATIC_KEY_TRUE(susfs_is_log_enabled);
+-#define SUSFS_LOGI(fmt, ...) if (static_branch_likely(&susfs_is_log_enabled)) pr_info("susfs:[%u][%d][%s] " fmt, current_uid().val, current->pid, __func__, ##__VA_ARGS__)
+-#define SUSFS_LOGE(fmt, ...) if (static_branch_likely(&susfs_is_log_enabled)) pr_err("susfs:[%u][%d][%s]" fmt, current_uid().val, current->pid, __func__, ##__VA_ARGS__)
+-#define SUSFS_LOGI_RL(fmt, ...) if (static_branch_likely(&susfs_is_log_enabled)) pr_info_ratelimited("susfs:[%u][%d][%s] " fmt, current_uid().val, current->pid, __func__, ##__VA_ARGS__)
+-#define SUSFS_LOGE_RL(fmt, ...) if (static_branch_likely(&susfs_is_log_enabled)) pr_err_ratelimited("susfs:[%u][%d][%s]" fmt, current_uid().val, current->pid, __func__, ##__VA_ARGS__)
++DEFINE_STATIC_KEY_FALSE(susfs_is_log_enabled);
++#define SUSFS_LOGI(fmt, ...) if (static_branch_unlikely(&susfs_is_log_enabled)) pr_info("susfs:[%u][%d][%s] " fmt, current_uid().val, current->pid, __func__, ##__VA_ARGS__)
++#define SUSFS_LOGE(fmt, ...) if (static_branch_unlikely(&susfs_is_log_enabled)) pr_err("susfs:[%u][%d][%s]" fmt, current_uid().val, current->pid, __func__, ##__VA_ARGS__)
++#define SUSFS_LOGI_RL(fmt, ...) if (static_branch_unlikely(&susfs_is_log_enabled)) pr_info_ratelimited("susfs:[%u][%d][%s] " fmt, current_uid().val, current->pid, __func__, ##__VA_ARGS__)
++#define SUSFS_LOGE_RL(fmt, ...) if (static_branch_unlikely(&susfs_is_log_enabled)) pr_err_ratelimited("susfs:[%u][%d][%s]" fmt, current_uid().val, current->pid, __func__, ##__VA_ARGS__)
+ #else
+ #define SUSFS_LOGI(fmt, ...) 
+ #define SUSFS_LOGE(fmt, ...) 
++#define SUSFS_LOGI_RL(fmt, ...)
++#define SUSFS_LOGE_RL(fmt, ...)
+ #endif
+ 
+ /* selinux hide */
