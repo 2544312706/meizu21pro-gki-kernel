@@ -1,0 +1,73 @@
+---
+description: "魅族 21 Pro 自编译、验证、重打包与刷写 SukiSU-Ultra GKI 内核的高风险指南：LKM（init_boot.img）与内置 GKI 模式选择、AOSP android14-6.1 必需补丁、smartswap_zram vs CONFIG_ZRAM 编译分支、Module.symvers verify_symvers 门禁与盲区、原厂 boot.img Header v4 仅替换 kernel 重打包（repack）、LKM 切 GKI 前恢复原厂 init_boot.img 守卫以及 A/B 槽位回滚（rollback）。"
+kind: guide
+code:
+  paths:
+    - specs/meizu21pro-12.7.0.0A-abi-baseline.json
+    - scripts/audit_abi.py
+    - scripts/inspect_firmware.py
+relations:
+  requires:
+    - gki-compat/abi-compatibility.mdx
+  related:
+    - forensics/binary-forensics-pipeline.mdx
+---
+
+# 魅族 21 Pro SukiSU-Ultra GKI 编译、验证与刷写指南
+
+## 1. 触发条件与模式选择（何时停止）
+
+在动手编译或刷写内置 GKI `boot.img` 之前，先做模式分支判断：
+
+- **默认停止并停留在 LKM 模式**：如果仅需常规 Root 权限而无需内置内核级补丁，直接使用 SukiSU-Ultra **LKM 模式（修补 `init_boot.img`）**。该路径已在原厂 `6.1.25-android14-11-maybe-dirty` 上实机验证通过，不触碰 `vmlinux`，可完全规避 `boot.img` 级 ABI 与重打包风险。
+- **仅在以下场景执行本指南**：明确需要内置 GKI 形态的 SukiSU-Ultra 钩子、原生内置 ZRAM 或其他必须编入 `vmlinux` 的内核修改。
+
+## 2. 前置条件与安全边界
+
+1. **基线一致性核验**：执行 `scripts/inspect_firmware.py` 核对当前设备固件解包产物（`boot.img`、`init_boot.img`、`vbmeta.img`、`vbmeta_system.img`）的内核版本、Boot Header v4 布局与 `IKCONFIG` 关键项是否与 `Flyme 12.7.0.0A` 一致。若设备已升级至新 OTA，**立即中止本指南**，先按 `forensics/binary-forensics-pipeline.mdx` 重新审计。
+2. **离线双备份与槽位确认**：在本地安全保存对应版本未经修改的原厂 `boot.img` 与 `init_boot.img`，并记录当前 fastboot 激活槽位（`_a` / `_b`），确保具备一键回刷或切槽恢复条件。
+3. **LKM 切 GKI 强制过渡守卫**：如果设备当前已处于 LKM Root 状态，在刷入自编译内置 GKI `boot.img` **之前必须先恢复刷回原厂 `init_boot.img`**。跳过此步会让残留的 LKM ramdisk hook 与内置 GKI 钩子冲突，引发异常或启动故障。
+
+## 3. AOSP `android14-6.1` 编译适配步骤与决策分支
+
+在 AOSP `android14-6.1` HEAD 源码树合入 SukiSU-Ultra 补丁的同时，必须落实 `gki-compat/abi-compatibility.mdx` 中的全部约束：
+
+1. **复刻 `struct filename.refcnt` 偏移**：修改 `include/linux/fs.h` 将 `int refcnt` 改为 `atomic_t refcnt`，**严禁添加 `#ifdef __GENKSYMS__` 保护**，确保 `genksyms` 生成与原厂一致的 86 个偏移 CRC。
+2. **补齐 2 个硬件关键导出**：按 `specs/meizu21pro-12.7.0.0A-abi-baseline.json` 中的精确 C 原型实现并导出 `scsi_execute_cmd_len`（目标 CRC `0xe7b70e80`）与 `pm_system_irq_wakeup`（目标 CRC `0x9becc101`）。
+3. **锁定 Kconfig 不变量**：保持 `CONFIG_MODVERSIONS=y`、`CONFIG_CFI_CLANG=y`、`CONFIG_KASAN_HW_TAGS=y`、`CONFIG_ANDROID_VENDOR_OEM_DATA=y` 与 `# CONFIG_CFG80211 is not set`；强制关闭 `CONFIG_MODULE_SIG_PROTECT`、`CONFIG_MODULE_SIG_FORCE` 与 `CONFIG_TRIM_UNUSED_KSYMS`。
+4. **ZRAM 分支二选一**：
+   - **分支 A（内置原生 ZRAM，维护成本更低）**：开启 `CONFIG_ZRAM=y` + `CONFIG_ZSMALLOC=y`，允许原厂 `smartswap_zram.ko` 加载失败而不启用。
+   - **分支 B（沿用原厂 `smartswap_zram.ko`）**：保持 `# CONFIG_ZRAM is not set`，并额外桩导出 `mem_cgroup_id_put2` 与 `android_vh_smartzram_tune_swappiness`（对应 tracepoint 符号）。
+
+## 4. 刷前 `Module.symvers` 验证门禁与已知盲区
+
+内核编译完成后、重打包之前，必须执行自动化符号门禁：
+
+```sh
+python scripts/audit_abi.py --verify-symvers <path/to/Module.symvers>
+```
+
+- **硬放行标准**：命令退出码必须为 `0`，确认 `86/86` 偏移 CRC 符号与 `2/2` 硬件关键自定义导出全部精准命中。任一失配或缺失都必须立即中止并修复源码/原型，严禁强行刷机。
+- **必须人工覆盖的 `verify_symvers` 三大盲区**：`scripts/audit_abi.py`（`verify_symvers`）**不会检查**以下维度，门禁通过后仍须逐项复核：
+  1. **Kconfig 开关未校验**：`verify_symvers` 不读取编译产物 `.config`，必须人工核对 `specs/meizu21pro-12.7.0.0A-abi-baseline.json` 中全部 `required_kconfig_invariants`（尤其 `MODULE_SIG_PROTECT`、`MODULE_SIG_FORCE`、`CFI_CLANG`、`CFG80211`）。
+  2. **其余 3,180 个标准 KMI 符号未覆盖**：`verify_symvers` 只校验 86 个已知偏移符号和 2 个硬件导出；若 SukiSU-Ultra 或自定义补丁修改了其他内核核心结构体导致常规 AOSP KMI 符号 CRC 漂移，脚本不会报错。
+  3. **`boot.img` 重打包结构未校验**：打包前后的 Boot Header v4 字段须单独用 `scripts/inspect_firmware.py` 核验。
+
+## 5. 原厂 `boot.img` 重打包与刷写守卫
+
+- **仅替换 `kernel` 载荷**：解包原厂 `boot.img`（Android Boot Header v4，原厂 `ramdisk_size=0`），**仅用自编译 `Image` 替换其中的 `kernel` 文件**后按原 Header v4 结构重打包（repack）。
+- **严禁事项**：切勿向 `boot.img` 注入 ramdisk（ramdisk 属于 `init_boot.img`），切勿直接刷写通用 AOSP 或其他机型的 `boot.img`。
+- 刷写顺序：先确认已处于原厂 `init_boot.img`（如从 LKM 切换过来，先刷原厂 `init_boot.img`），再将重打包后的 `boot.img` 刷入当前目标槽位。
+
+## 6. 验机成功信号与失败回滚
+
+- **成功信号**：设备顺利通过 `first_stage_mount` 进入桌面（证明 `vendor_boot/ufs_qcom.ko` 加载成功）；进入系统后 Wi-Fi（`qca_cld3_kiwi_v2.ko` + `cfg80211.ko` + `rfkill.ko`）、蓝牙（`btpower.ko` + `rfkill.ko`）与基础通信（`qcom_glink.ko`）均可用；ZRAM 按所选分支生效。
+- **回滚与升级中止条件**：
+  - 出现启动 panic / 卡第一屏 / 无限重启，或开机后 Wi-Fi / 蓝牙失效时，立即进入 fastboot：刷回备份的原厂 `boot.img`（以及必要时的原厂 `init_boot.img`），或切换至另一正常 A/B 槽位恢复。
+  - 若问题发生在 `verify_symvers` 通过之后，优先排查上述三大盲区（`MODULE_SIG_PROTECT` 未关、3,180 个基线符号被补丁连带偏移、或 `boot.img` 重打包破坏了 Header v4 / `ramdisk_size=0`）。
+
+## 7. 权威锚点
+
+- `scripts/audit_abi.py`（`verify_symvers`）：86 偏移 CRC + 2 硬件关键导出门禁实现。
+- `scripts/inspect_firmware.py`（`inspect_boot`, `parse_avb_footer`, `parse_avb_vbmeta`）：刷前固件头、`IKCONFIG` 与 AVB 校验。
+- `specs/meizu21pro-12.7.0.0A-abi-baseline.json`：门禁比对基线与 Kconfig/ZRAM 契约。

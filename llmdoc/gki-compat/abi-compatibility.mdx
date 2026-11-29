@@ -1,0 +1,75 @@
+---
+description: "魅族 21 Pro（Flyme 12.7.0.0A，Android 16 OS / Android 14 GRF vendor）GKI 兼容模型：为何 LKM（init_boot.img）可直接工作而通用 AOSP android14-6.1 boot.img 导致 242/696 模块加载失败，三大 ABI 根因（struct filename.refcnt genksyms CRC 偏移、ufs_qcom scsi_execute_cmd_len 与 pm_system_irq_wakeup 硬件关键导出缺失、CONFIG_MODULE_SIG_PROTECT 与 system_dlkm rfkill 签名保护）、Kconfig 不变量、ZRAM 取舍与 6 个非关键残余优化模块。"
+kind: architecture
+code:
+  paths:
+    - specs/meizu21pro-12.7.0.0A-abi-baseline.json
+    - scripts/audit_abi.py
+relations:
+  related:
+    - gki-compat/build-and-flash.mdx
+    - forensics/binary-forensics-pipeline.mdx
+---
+
+# 魅族 21 Pro GKI ABI 兼容模型与内核契约
+
+## 1. 范围与平台边界（GRF 拆分与 LKM / GKI 分界）
+
+本文定义魅族 21 Pro（`meizu21Pro` / `m2481`，SM8650，Flyme `12.7.0.0A`）在 **Android 16 OS（SDK 36）配 Android 14 GRF vendor（SDK 34）** 架构下的 GKI 内核 ABI 兼容契约。原厂内核为 `6.1.25-android14-11-maybe-dirty`，归属 `android14-6.1` KMI 分支，设备跨 `vendor_boot`、`vendor_dlkm`、`system_dlkm` 三分区共装载 696 个预编译 `.ko` 模块实例。
+
+这一架构直接划出了两条 Root / 内核适配路径的安全边界：
+
+- **LKM 模式（修补 `init_boot.img`）天然兼容（实机已验证）**：原厂内核与 AOSP `android14-6.1` 在 3,180 个核心符号上 CRC 一致（含 `module_layout=0xea759d7f`），且原厂 `IKCONFIG` 开启 `CONFIG_KPROBES=y`、`CONFIG_MODVERSIONS=y` 并关闭 `CONFIG_MODULE_SIG_FORCE`。LKM 复用原厂 `vmlinux`，不触发任何预编译模块 ABI 冲突。
+- **替换内核的内置 GKI 模式（`boot.img`）受预编译 OEM 模块强约束**：直接刷入未适配的通用 AOSP `android14-6.1` `boot.img` 会导致 **76 个直接失败 + 166 个级联失败 = 242 个唯一 `.ko` 加载失败**，必然在早期启动崩溃。
+
+## 2. 三大 ABI 破坏根因
+
+### 根因 (a)：`struct filename.refcnt` 引发的反向 `__GENKSYMS__` 陷阱
+
+原厂在 `include/linux/fs.h` 中做了单行改动，将 `struct filename` 中的 `int refcnt`（bit offset `128`，4 字节）替换为 `atomic_t refcnt`，且**未用 `#ifdef __GENKSYMS__` 包裹**。这导致所有包含 `<linux/fs_context.h>` 或 `<linux/pseudo_fs.h>` 的翻译单元内 **86 个 `vmlinux` 导出符号的 `genksyms` CRC 集体偏移**。
+
+- **反直觉不变量**：自编译 AOSP `android14-6.1` 内核时，**必须复刻无 `#ifdef __GENKSYMS__` 保护的 `atomic_t refcnt`**。常规 GKI 维护习惯是用 `#ifdef __GENKSYMS__` 保持上游 CRC，但在此机型上这样做会产出标准 AOSP CRC，反而与原厂预编译 `.ko` 的 `__versions` 失配。
+
+### 根因 (b)：2 个硬件关键自定义符号缺失
+
+在 AOSP `android14-6.1` HEAD 缺失的 15 个原厂导出符号中，以下 2 个具有 `hardware_critical: true` 约束，缺少任一即构成阻断级故障：
+
+- **`scsi_execute_cmd_len`（原厂 CRC `0xe7b70e80`）**：被 `vendor_boot/ufs_qcom.ko` 依赖。缺失会导致 UFS 存储驱动在 `first_stage_mount` 阶段加载失败，直接触发启动 panic（boot panic / bootloop）。
+- **`pm_system_irq_wakeup`（原厂 CRC `0x9becc101`）**：被 `vendor_boot/qcom_glink.ko`、`vendor_dlkm/qcom_glink.ko` 与 `vendor_dlkm/qca_cld3_kiwi_v2.ko` 依赖。缺失会导致 glink 子系统与 Wi-Fi 驱动加载失败。
+
+完整 C 函数原型以及全部 86 个 CRC 偏移表以 `specs/meizu21pro-12.7.0.0A-abi-baseline.json` 为唯一机器权威来源，本文不重复罗列。
+
+### 根因 (c)：`system_dlkm.img` 签名保护与跨分区消费链
+
+`system_dlkm.img` 中全部 57 个 `.ko` 均携带 `__versions` 且以魅族私钥签名，并被 `vendor_dlkm` 模块跨分区消费：
+
+- `vendor_dlkm/cfg80211.ko`、`vendor_dlkm/btpower.ko` → 依赖 `system_dlkm/rfkill.ko`
+- `vendor_dlkm/mac80211.ko` → 依赖 `system_dlkm/libarc4.ko`
+
+自编译内核没有魅族构建私钥。若内核开启 `CONFIG_MODULE_SIG_PROTECT` 或 `CONFIG_MODULE_SIG_FORCE`，内核会拒绝加载未通过本机密钥验签的 `system_dlkm` 模块，进而连带阻断 Wi-Fi 与蓝牙链路。
+
+## 3. 必需 Kconfig 不变量与 ZRAM 决策
+
+除三大根因对应的源码补丁外，自编译内核还必须维持以下 Kconfig 契约：
+
+| 约束类别 | 关键配置项 | 工程依据与破坏后果 |
+|---|---|---|
+| **必须保持** | `CONFIG_MODVERSIONS=y`、`CONFIG_CFI_CLANG=y`、`CONFIG_KASAN_HW_TAGS=y`、`CONFIG_ANDROID_VENDOR_OEM_DATA=y` | 匹配预编译 `.ko` 的符号版本校验、Clang CFI 间接调用哈希、硬件标签与 vendor/OEM 结构体扩展布局；任一项漂移都会破坏模块加载或运行时内存安全。 |
+| **必须保持关闭** | `# CONFIG_CFG80211 is not set` | 防止内置 `cfg80211` 与 `vendor_dlkm/cfg80211.ko` 产生符号及注册冲突。 |
+| **必须禁用** | `# CONFIG_MODULE_SIG_PROTECT is not set`、`# CONFIG_MODULE_SIG_FORCE is not set`、`# CONFIG_TRIM_UNUSED_KSYMS is not set` | 放行魅族签名的 `system_dlkm` 模块，并禁止链接器裁剪仅被外部 `.ko` 消费的 `vmlinux` 导出符号。 |
+
+**ZRAM 二选一权衡**（互斥，不可混用）：
+
+1. **内置原生 ZRAM**：启用 `CONFIG_ZRAM=y` + `CONFIG_ZSMALLOC=y`，由内核直接提供 ZRAM，接受原厂 `smartswap_zram.ko` 不加载。
+2. **保留原厂 `smartswap_zram.ko`**：保持 `# CONFIG_ZRAM is not set`，并额外桩导出 `mem_cgroup_id_put2` 与 `__tracepoint_android_vh_smartzram_tune_swappiness`（对应 `android_vh_smartzram_tune_swappiness`）。
+
+## 4. 残余失败边界与跨主题影响
+
+在 AOSP `android14-6.1` HEAD 上修复上述三大根因后，**100% 硬件驱动通过静态 ABI 校验且级联失败归零**。仅剩 6 个魅族软件优化模块（共 13 个 `hardware_critical: false` 符号）处于未解析状态：`binder_info.ko`、`smartswap_zram.ko`、`mz_mm_vip.ko`、`mz_mm_protect.ko`、`mz_watermark_opt.ko`、`mz_compaction_opt.ko`。这些模块缺失不影响启动或硬件功能，属于可接受残余差异。
+
+- **变更耦合**：任何 Flyme OTA 升级都可能引入新的结构体偏移或 OEM 导出；更新 `specs/meizu21pro-12.7.0.0A-abi-baseline.json` 或 `scripts/audit_abi.py` 中的基线模板前，须先通过 `forensics/binary-forensics-pipeline.mdx` 重新审计；实际打补丁、验签与刷机流程见 `gki-compat/build-and-flash.mdx`。
+
+## 5. 权威锚点
+
+- `specs/meizu21pro-12.7.0.0A-abi-baseline.json`：Flyme `12.7.0.0A` 机器可验证 ABI 契约（86 个偏移 CRC、15 个缺失符号、硬件关键原型、Kconfig 不变量）。
+- `scripts/audit_abi.py`（`run_audit`）：跨三分区级联失败模型与基线契约导出模板。
