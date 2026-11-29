@@ -263,7 +263,22 @@ def run_audit(output_dir: Path, stg_path: Path, export_baseline: Path | None = N
     return 0
 
 
-def verify_symvers(symvers_path: Path, baseline_path: Path) -> int:
+CORE_KMI_SENTINELS = {
+    "module_layout": 0xEA759D7F,
+    "init_task": 0xD567D551,
+    "wake_up_process": 0x73E2BCF1,
+    "skb_put": 0xAC7A3881,
+    "mutex_lock": 0xD5977BFB,
+    "_printk": 0x92997ED8,
+}
+
+SMARTSWAP_EXPORTS = {
+    "mem_cgroup_id_put2": 0x72E5C410,
+    "__tracepoint_android_vh_smartzram_tune_swappiness": 0x1523D65F,
+}
+
+
+def verify_symvers(symvers_path: Path, baseline_path: Path, require_smartswap: bool = False) -> int:
     """Verify a self-built kernel's Module.symvers against Meizu 21 Pro 12.7.0.0A ABI baseline."""
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
     built: dict[str, int] = {}
@@ -271,6 +286,12 @@ def verify_symvers(symvers_path: Path, baseline_path: Path) -> int:
         parts = line.strip().split()
         if len(parts) >= 2 and parts[0].startswith("0x"):
             built[parts[1]] = int(parts[0], 16)
+
+    core_bad = []
+    for sym, want in CORE_KMI_SENTINELS.items():
+        got = built.get(sym)
+        if got != want:
+            core_bad.append((sym, f"{got:#010x}" if got is not None else "MISSING", f"{want:#010x}"))
 
     crc_ok, crc_bad, crc_miss = 0, [], []
     for sym, info in baseline["crc_shifted_symbols"].items():
@@ -292,13 +313,25 @@ def verify_symvers(symvers_path: Path, baseline_path: Path) -> int:
         else:
             hw_bad.append((sym, f"{got:#010x}" if got is not None else "MISSING", info["stock_crc"]))
 
+    ss_ok, ss_bad = [], []
+    if require_smartswap:
+        for sym, want in SMARTSWAP_EXPORTS.items():
+            got = built.get(sym)
+            if got == want:
+                ss_ok.append(sym)
+            else:
+                ss_bad.append((sym, f"{got:#010x}" if got is not None else "MISSING", f"{want:#010x}"))
+
+    print(f"Core KMI sentinels ({len(CORE_KMI_SENTINELS)}): FAIL={core_bad}")
     print(f"86 shifted-CRC symbols: OK={crc_ok}, MISMATCH={len(crc_bad)}, MISSING={len(crc_miss)}")
     for item in crc_bad[:20]:
         print(f"  CRC MISMATCH: {item[0]} got={item[1]} want={item[2]}")
     for sym in crc_miss[:20]:
         print(f"  CRC MISSING : {sym}")
     print(f"Hardware-critical custom exports: OK={hw_ok}, FAIL={hw_bad}")
-    return 0 if (not crc_bad and not crc_miss and not hw_bad) else 1
+    if require_smartswap:
+        print(f"SmartSwap custom exports: OK={ss_ok}, FAIL={ss_bad}")
+    return 0 if (not core_bad and not crc_bad and not crc_miss and not hw_bad and not ss_bad) else 1
 
 
 def main() -> None:
@@ -307,11 +340,12 @@ def main() -> None:
     ap.add_argument("--stg", type=Path, help="Path to AOSP android14-6.1 abi_gki_aarch64.stg")
     ap.add_argument("--export-baseline", type=Path, help="Write JSON baseline contract to path")
     ap.add_argument("--verify-symvers", type=Path, help="Verify compiled kernel Module.symvers against baseline JSON")
+    ap.add_argument("--require-smartswap", action="store_true", help="Also require Meizu SmartSwap exports/CRCs to pass")
     ap.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE, help="Baseline JSON path for --verify-symvers")
     args = ap.parse_args()
 
     if args.verify_symvers:
-        sys.exit(verify_symvers(args.verify_symvers, args.baseline))
+        sys.exit(verify_symvers(args.verify_symvers, args.baseline, require_smartswap=args.require_smartswap))
     if not args.stg:
         ap.error("Provide --stg <abi_gki_aarch64.stg> for full audit, or --verify-symvers <Module.symvers>.")
     sys.exit(run_audit(args.output_dir, args.stg, args.export_baseline))

@@ -1,0 +1,146 @@
+name: Build Meizu 21 Pro GKI (SukiSU-Nova + SUSFS + KPM + SmartSwap)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_branch:
+        description: "AOSP kernel/common branch or tag (default: android14-6.1)"
+        required: false
+        default: "android14-6.1"
+      localversion:
+        description: "Custom kernel LOCALVERSION suffix"
+        required: false
+        default: "-android14-11-meizu21pro-sukisu"
+      enable_kpm:
+        description: "Patch final Image with SukiSU KPM (patch_linux)"
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository (patches, configs, ABI gates)
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache cpio curl flex gawk git \
+            libelf-dev libssl-dev lld llvm pahole python3 rsync tar xz-utils zip zstd
+
+      - name: Download AOSP prebuilt Clang 17 (r487747c, matches stock toolchain)
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/clang"
+          curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/clang-r487747c.tar.gz" \
+            | tar -xz -C "$GITHUB_WORKSPACE/clang"
+          "$GITHUB_WORKSPACE/clang/bin/clang" --version
+
+      - name: Clone AOSP android14-6.1 kernel source
+        run: |
+          git clone --depth=1 -b "${{ inputs.kernel_branch }}" \
+            https://android.googlesource.com/kernel/common.git "$GITHUB_WORKSPACE/kernel"
+
+      - name: Integrate SukiSU-Nova (builtin branch) & SUSFS (gki-android14-6.1)
+        working-directory: ${{ github.workspace }}/kernel
+        run: |
+          # 1. SukiSU-Nova builtin (native SUSFS inline hook + KPM support)
+          git clone --depth=1 -b builtin https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
+          ln -sf ../KernelSU/kernel drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> drivers/Makefile
+          grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
+            sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+          # 2. SUSFS for gki-android14-6.1
+          git clone --depth=1 -b gki-android14-6.1 https://gitlab.com/simonpunk/susfs4ksu.git "$GITHUB_WORKSPACE/susfs4ksu"
+          cp -r "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/fs/"* fs/
+          cp -r "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/include/linux/"* include/linux/
+          patch -p1 --forward < "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch"
+
+      - name: Apply Meizu 21 Pro 12.7.0.0A ABI, hardware, and SmartSwap patches
+        working-directory: ${{ github.workspace }}/kernel
+        run: |
+          for p in \
+            "$GITHUB_WORKSPACE/repo/patches/01-meizu-filename-refcnt-abi.patch" \
+            "$GITHUB_WORKSPACE/repo/patches/02-meizu-qcom-hw-exports.patch" \
+            "$GITHUB_WORKSPACE/repo/patches/03-meizu-smartswap-zram.patch"; do
+            echo "==> Applying $(basename "$p")"
+            git apply --check "$p"
+            git apply "$p"
+          done
+          rm -f android/abi_gki_protected_exports_*
+          touch .scmversion
+
+      - name: Configure kernel & enforce Kconfig gate
+        working-directory: ${{ github.workspace }}/kernel
+        env:
+          PATH: ${{ github.workspace }}/clang/bin:${{ env.PATH }}
+        run: |
+          MAKE_ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-"
+          make $MAKE_ARGS gki_defconfig
+          ./scripts/kconfig/merge_config.sh -m -O out out/.config \
+            "$GITHUB_WORKSPACE/repo/configs/meizu21pro-smartswap-sukisu.fragment"
+          ./scripts/config --file out/.config --set-str CONFIG_LOCALVERSION "${{ inputs.localversion }}"
+          ./scripts/config --file out/.config --disable CONFIG_LOCALVERSION_AUTO
+          make $MAKE_ARGS olddefconfig
+          python3 "$GITHUB_WORKSPACE/repo/scripts/verify_kconfig.py" out/.config
+
+      - name: Build Image and Module.symvers
+        working-directory: ${{ github.workspace }}/kernel
+        env:
+          PATH: ${{ github.workspace }}/clang/bin:${{ env.PATH }}
+        run: |
+          MAKE_ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-"
+          # Install UAPI headers so SukiSU-Nova preinit runner builds cleanly
+          make $MAKE_ARGS headers_install INSTALL_HDR_PATH=out/usr
+          make $MAKE_ARGS -j"$(nproc)" Image modules
+
+      - name: Enforce Meizu 21 Pro ABI + SmartSwap Module.symvers gate
+        working-directory: ${{ github.workspace }}/repo
+        run: |
+          python3 scripts/audit_abi.py \
+            --verify-symvers "$GITHUB_WORKSPACE/kernel/out/Module.symvers" \
+            --require-smartswap
+
+      - name: Patch Image with SukiSU KPM (patch_linux)
+        if: ${{ inputs.enable_kpm }}
+        working-directory: ${{ github.workspace }}/kernel/out/arch/arm64/boot
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU_patch/main/kpm/patch_linux" -o patch_linux
+          chmod +x patch_linux
+          ./patch_linux
+          test -s oImage
+          mv oImage Image
+          rm -f patch_linux
+
+      - name: Package AnyKernel3 & raw Image artifacts
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image" "$GITHUB_WORKSPACE/dist/Image"
+          cp "$GITHUB_WORKSPACE/kernel/out/Module.symvers" "$GITHUB_WORKSPACE/dist/Module.symvers"
+          cp "$GITHUB_WORKSPACE/kernel/out/.config" "$GITHUB_WORKSPACE/dist/kernel.config"
+
+          git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU_patch.git "$GITHUB_WORKSPACE/SukiSU_patch"
+          cp -r "$GITHUB_WORKSPACE/SukiSU_patch/AnyKernel3" "$GITHUB_WORKSPACE/ak3"
+          cp "$GITHUB_WORKSPACE/dist/Image" "$GITHUB_WORKSPACE/ak3/Image"
+          sed -i 's/kernel.string=.*/kernel.string=Meizu21Pro-12.7.0.0A SukiSU-Nova+SUSFS+KPM+SmartSwap/' "$GITHUB_WORKSPACE/ak3/anykernel.sh"
+          (cd "$GITHUB_WORKSPACE/ak3" && zip -r9 "$GITHUB_WORKSPACE/dist/AnyKernel3-meizu21Pro-12.7.0.0A-SukiSU-SUSFS-KPM-SmartSwap.zip" . -x "*.git*")
+          ls -lh "$GITHUB_WORKSPACE/dist"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: meizu21pro-12.7.0.0A-sukisu-susfs-kpm-smartswap
+          path: ${{ github.workspace }}/dist/
+          retention-days: 30

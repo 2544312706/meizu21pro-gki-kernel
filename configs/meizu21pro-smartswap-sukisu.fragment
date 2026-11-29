@@ -1,0 +1,62 @@
+# Meizu 21 Pro (meizu21Pro / m2481) - Flyme 12.7.0.0A
+# SukiSU-Nova (builtin) + SUSFS + KPM + Stock SmartSwap ZRAM Kconfig fragment
+# Apply on top of AOSP android14-6.1 arch/arm64/configs/gki_defconfig
+
+# --- SukiSU-Nova + SUSFS + KPM ---
+CONFIG_KSU=y
+CONFIG_KPM=y
+CONFIG_KSU_SUSFS=y
+CONFIG_KSU_SUSFS_SUS_PATH=y
+CONFIG_KSU_SUSFS_SUS_MOUNT=y
+CONFIG_KSU_SUSFS_SUS_KSTAT=y
+CONFIG_KSU_SUSFS_SPOOF_UNAME=y
+CONFIG_KSU_SUSFS_ENABLE_LOG=y
+CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
+CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
+CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
+CONFIG_KSU_SUSFS_SUS_MAP=y
+CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
+
+# --- KMI / ABI & KPM Prerequisites ---
+CONFIG_MODVERSIONS=y
+CONFIG_CFI_CLANG=y
+CONFIG_KASAN=y
+CONFIG_KASAN_HW_TAGS=y
+CONFIG_ANDROID_VENDOR_OEM_DATA=y
+CONFIG_KALLSYMS=y
+CONFIG_KALLSYMS_ALL=y
+CONFIG_KPROBES=y
+
+# --- Disable signature/symbol barriers for stock system_dlkm & custom exports ---
+# CONFIG_MODULE_SIG_PROTECT is not set
+# CONFIG_MODULE_SIG_FORCE is not set
+# CONFIG_TRIM_UNUSED_KSYMS is not set
+
+# --- Keep Wi-Fi external (vendor_dlkm cfg80211.ko + qca_cld3_kiwi_v2.ko) ---
+# CONFIG_CFG80211 is not set
+
+# --- Preserve Stock Meizu SmartSwap ZRAM (vendor_dlkm smart_zsmalloc.ko + smartswap_zram.ko) ---
+# CONFIG_ZRAM is not set
+# CONFIG_ZSMALLOC is not set
+CONFIG_MEMCG=y
+CONFIG_LRU_GEN=y
+CONFIG_LRU_GEN_ENABLED=y
+CONFIG_BLK_DEV_LOOP=y
+CONFIG_MQ_IOSCHED_DEADLINE=y
+CONFIG_F2FS_FS=y
+CONFIG_CRYPTO_LZ4=y
+
+# --- Preserve system_dlkm first-module gate & cross-partition GKI modules as =m ---
+CONFIG_IKHEADERS=m
+CONFIG_CRYPTO_LIB_ARC4=m
+CONFIG_MII=m
+CONFIG_RFKILL=m
+CONFIG_BT=m
+CONFIG_BT_QCA=m
+CONFIG_BT_HCIUART=m
+CONFIG_NFC=m
+
+# --- Disable LTO for fast reproducible builds (matches stock CONFIG_LTO_NONE=y & kCFI without LTO) ---
+CONFIG_LTO_NONE=y
+# CONFIG_LTO_CLANG_THIN is not set
+# CONFIG_LTO_CLANG_FULL is not set

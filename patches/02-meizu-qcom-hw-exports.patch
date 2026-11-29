@@ -1,0 +1,72 @@
+# Meizu 21 Pro hardware-critical exports required by vendor_boot/ufs_qcom.ko,
+# vendor_boot/qcom_glink.ko, and vendor_dlkm/qca_cld3_kiwi_v2.ko (Wi-Fi).
+
+--- a/include/scsi/scsi_device.h
++++ b/include/scsi/scsi_device.h
+@@ -475,6 +475,11 @@
+ 		     blk_opf_t opf, void *buffer, unsigned int bufflen,
+ 		     int timeout, int retries,
+ 		     const struct scsi_exec_args *args);
++int scsi_execute_cmd_len(struct scsi_device *sdev, const unsigned char *cmd,
++			 blk_opf_t opf, void *buffer, unsigned int bufflen,
++			 int timeout, int retries,
++			 const struct scsi_exec_args *args,
++			 unsigned int cmdlen);
+ 
+ /* Make sure any sense buffer is the correct size. */
+ #define scsi_execute(_sdev, _cmd, _data_dir, _buffer, _bufflen, _sense,	\
+--- a/drivers/scsi/scsi_lib.c
++++ b/drivers/scsi/scsi_lib.c
+@@ -199,10 +199,11 @@
+  * Returns the scsi_cmnd result field if a command was executed, or a negative
+  * Linux error code if we didn't get that far.
+  */
+-int scsi_execute_cmd(struct scsi_device *sdev, const unsigned char *cmd,
+-		     blk_opf_t opf, void *buffer, unsigned int bufflen,
+-		     int timeout, int retries,
+-		     const struct scsi_exec_args *args)
++int scsi_execute_cmd_len(struct scsi_device *sdev, const unsigned char *cmd,
++			 blk_opf_t opf, void *buffer, unsigned int bufflen,
++			 int timeout, int retries,
++			 const struct scsi_exec_args *args,
++			 unsigned int cmdlen)
+ {
+ 	static const struct scsi_exec_args default_args;
+ 	struct request *req;
+@@ -226,7 +227,7 @@
+ 			goto out;
+ 	}
+ 	scmd = blk_mq_rq_to_pdu(req);
+-	scmd->cmd_len = COMMAND_SIZE(cmd[0]);
++	scmd->cmd_len = cmdlen;
+ 	memcpy(scmd->cmnd, cmd, scmd->cmd_len);
+ 	scmd->allowed = retries;
+ 	scmd->flags |= args->scmd_flags;
+@@ -260,6 +261,17 @@
+ 	blk_mq_free_request(req);
+ 
+ 	return ret;
++}
++EXPORT_SYMBOL_GPL(scsi_execute_cmd_len);
++
++int scsi_execute_cmd(struct scsi_device *sdev, const unsigned char *cmd,
++		     blk_opf_t opf, void *buffer, unsigned int bufflen,
++		     int timeout, int retries,
++		     const struct scsi_exec_args *args)
++{
++	return scsi_execute_cmd_len(sdev, cmd, opf, buffer, bufflen,
++				    timeout, retries, args,
++				    COMMAND_SIZE(cmd[0]));
+ }
+ EXPORT_SYMBOL(scsi_execute_cmd);
+ 
+--- a/drivers/base/power/wakeup.c
++++ b/drivers/base/power/wakeup.c
+@@ -1011,6 +1011,7 @@
+ 		pm_system_wakeup();
+ 	}
+ }
++EXPORT_SYMBOL_GPL(pm_system_irq_wakeup);
+ 
+ unsigned int pm_wakeup_irq(void)
+ {
