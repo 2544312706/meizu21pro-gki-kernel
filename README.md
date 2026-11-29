@@ -37,12 +37,13 @@
 > 大体积固件、解包镜像、`backup/`、`dist/` 与 `.ko` 均通过 `.gitignore` 排除在 Git 版本控制之外。
 
 - `.github/workflows/build-meizu21pro-gki.yml`：GitHub Actions 一键编译工作流（AOSP `deprecated/android14-6.1-2023-10` + `clang-r487747c` + SukiSU-Nova `builtin` + SUSFS `v2.4.0` + `kptools-linux` + `kpimg` KPM 注入 + Kconfig/kCFI/ABI 三重硬门禁 + AnyKernel3 打包）。
-- `patches/`：在纯净 AOSP `deprecated/android14-6.1-2023-10` 上 100% 零冲突验证的 5 份补丁：
+- `patches/`：在纯净 AOSP `deprecated/android14-6.1-2023-10` 上 100% 零冲突验证的 6 份补丁：
   - `00-susfs-gki-android14-6.1.25.patch`：SUSFS `v2.4.0` 面向 `6.1.25` 的完整移植补丁（仅修改 `.c`/`Makefile`，保持零 `include/` 改动以避免 KMI 污染）。
   - `01-meizu-filename-refcnt-abi.patch`：复现原厂 `struct filename.refcnt`（`int` → `atomic_t`，无 `__GENKSYMS__` 保护），还原 86 个漂移 CRC。
   - `02-meizu-qcom-hw-exports.patch`：补齐 `scsi_execute_cmd_len`（UFS）与 `pm_system_irq_wakeup`（Wi-Fi / Glink）。
   - `03-meizu-smartswap-zram.patch`：按原厂 ARM64 反汇编还原 `mem_cgroup_id_put2`、`android_vh_smartzram_tune_swappiness` 与相关内存回收接口（保留原厂 SmartSwap）。
   - `04-meizu21pro-kmi-and-kcfi.patch`：补齐剩余 11 个魅族私有 vendor hook 与 `wait_spam_info`，并解除 `shrink_slab` / `mem_cgroup_id_remove` 的 `static` 限制以生成原厂匹配的 kCFI 内联哈希。
+  - `05-susfs-hotpath-perf.patch`：SUSFS 热路径性能与功耗优化（`fs/readdir.c` 遍历目录前置 `susfs_is_current_app_uid()` 短路避免系统进程无效 `ilookup`/`inode_hash_lock` 争抢；`fs/proc/task_mmu.c` 的 `show_map_vma` 补齐 `susfs_is_current_app_uid()` 与 O(1) `susfs_is_inode_sus_kstat()` 位检测；`fs/susfs.c` 将 `susfs_is_log_enabled` 默认置为关闭态以消除开机热路径 `pr_info`/`logd` 唤醒，仍保留 `ksu_susfs enable_log 1/0` 动态切换能力）。
 - `configs/meizu21pro-smartswap-sukisu.fragment`：SmartSwap + SukiSU-Nova + SUSFS + KPM + 原厂对齐 Kconfig 碎片。
 - `specs/meizu21pro-12.7.0.0A-abi-baseline.json`：Flyme `12.7.0.0A` 全机 696 模块 3,281 符号的机器可校验 ABI 黄金基线。
 - `scripts/`：
@@ -61,7 +62,7 @@
 
 ### 1. 使用预编译 Release（推荐）
 
-前往本仓库 **Releases** 页面下载 `v1.0` 对应镜像并核对 `SHA256SUMS.txt`：
+前往本仓库 **Releases** 页面下载最新正式版（`v1.1` 及以上）对应镜像并核对 `SHA256SUMS.txt`：
 - **推荐（四合一满血版，含 KPM）**：`boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-KPM-SmartSwap.img`
 - **对照版（无 KPM）**：`boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-noKPM-SmartSwap.img`
 
@@ -96,7 +97,7 @@ fastboot reboot
 
 # 2. 基于本机原厂 output/boot.img 重打包（必须带 --with-unsigned-avb 保留原厂 AVB0 属性与 SPL）
 python scripts/repack_boot_v4.py \
-  --stock output/boot.img \
+  --stock-boot output/boot.img \
   --kernel path/to/Image \
   --out boot-sukisu-nova-avb.img \
   --with-unsigned-avb
