@@ -1,39 +1,125 @@
 # KernelGKI — Meizu 21 Pro (Flyme 12.7.0.0A) SukiSU-Nova + SUSFS + KPM + SmartSwap GKI 工程
 
-本仓库用于 **Meizu 21 Pro (`meizu21Pro` / `m2481`, SM8650)** Flyme 12.7.0.0A 的固件二进制取证、KMI/ABI 兼容性审计、以及 **SukiSU-Nova (`builtin`) + SUSFS + KPM + 保留原厂 SmartSwap** GKI 内核的自动化编译、验收与重打包。
+[![License: GPL v2](https://img.shields.io/badge/License-GPL%20v2-blue.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html)
 
-> 大体积固件文件（如 `12.7.0.0.zip`、`output/*.img`、解包 `.ko`、AOSP `.stg`）均已通过 `.gitignore` 排除在 Git 版本控制之外。
+本仓库用于 **Meizu 21 Pro (`meizu21Pro` / `m2481`, SM8650)** Flyme `12.7.0.0A` 的固件二进制取证、KMI/ABI 与 kCFI 兼容性审计，以及 **SukiSU-Nova (`builtin`) + SUSFS v2.4.0 + KPM (`KernelPatch 0xe00 ABI v2`) + 原厂 SmartSwap** 四合一 GKI 内核的自动化编译、门禁验收与原厂 AVB0 重打包。
+
+> [!CAUTION]
+> **免责声明（Disclaimer）**
+> 1. 解锁 Bootloader、刷入第三方内核或修改系统分区存在**设备变砖、个人数据丢失、丧失官方保修、以及金融/安全类应用异常**等风险。
+> 2. 本项目源码、脚本、补丁及 Releases 中的预编译镜像**仅供学习与个人研究使用**，按“现状（AS IS）”提供，不附带任何明示或暗示的担保。
+> 3. 刷入任何镜像前，**务必提前完整备份原厂 `boot_a`/`boot_b`、`init_boot_a`/`init_boot_b`、`vbmeta*` 分区及手机内重要数据**。
+> 4. 因使用本项目或刷入相关镜像造成的任何设备损坏、数据丢失或其他直接/间接损失，均由使用者自行承担，项目作者不承担任何责任。
+> 5. 当前实机验证与 Releases 预编译镜像**仅针对 Meizu 21 Pro (`m2481`) Flyme `12.7.0.0A`**；跨机型或跨系统版本存在 KMI/ABI、kCFI 哈希与 AVB SPL 差异，请勿盲目通刷。
+
+---
+
+## 实机验证状态（v1.0）
+
+已在真机 **Meizu 21 Pro (`m2481`) Flyme `12.7.0.0A`** 实机验证全部功能正常运行：
+
+| 项目 | 实机验证结果 |
+| :--- | :--- |
+| 内核基线 | AOSP `deprecated/android14-6.1-2023-10`（`6.1.25-android14-11-maybe-dirty`）+ 官方 `clang-r487747c` |
+| Root 方案 | **SukiSU-Nova `v3.0.0` (`builtin`)**，`uid=0(root)` / `u:r:ksu:s0` 正常 |
+| 隐藏框架 | **SUSFS `v2.4.0`** 实机加载并生效 |
+| 内核模块扩展（KPM） | **KernelPatch `0xe00` ABI v2** 实机激活（`ksud kpm version` 返回 `3584 (20:07:48 Oct 27 2026)`） |
+| 全机驱动与符号审计 | 全机 696 个内核模块 **3,281 / 3,281** 符号零缺失零失配；开机 472 个加载模块 0 `Unknown symbol` / 0 CRC 失配 / 0 `CFI failure` / 0 `Oops` |
+| kCFI 内联哈希校验 | **6 / 6** 关键间调函数内联类型哈希（含 `shrink_slab`、`mem_cgroup_id_remove`）100% 匹配 |
+| 原厂 SmartSwap | 保留 `mem_cgroup_id_put2` 与 `android_vh_smartzram_tune_swappiness`，解锁后 `smartswap` + `zram0` + `/data/swapfile` 正常启用 |
+| AVB0 & `/data` 解密 | 完整保留原厂 `rollback_index=1696464000` 及 `AvbPropertyDescriptor`（`SPL:0x297A`），Android 14 KeyMint 解密正常无退回 Recovery |
+| 基础硬件 | Wi-Fi、蓝牙、蜂窝网络/通话、相机、触控均实测正常 |
+
+---
 
 ## 目录结构
 
-- `.github/workflows/build-meizu21pro-gki.yml`：GitHub Actions 一键编译工作流（AOSP `android14-6.1` + 官方 `clang-r487747c` + SukiSU-Nova `builtin` + SUSFS `gki-android14-6.1` + KPM `patch_linux` + Kconfig/ABI 双硬门禁 + AnyKernel3 打包）。
-- `patches/`：基于真实 AOSP `android14-6.1` 源码验证零冲突的 3 份定向补丁：
-  - `01-meizu-filename-refcnt-abi.patch`：复现 `struct filename.refcnt`（`int` → `atomic_t`，无 `__GENKSYMS__` 保护），还原 86 个漂移 CRC。
+> 大体积固件、解包镜像、`backup/`、`dist/` 与 `.ko` 均通过 `.gitignore` 排除在 Git 版本控制之外。
+
+- `.github/workflows/build-meizu21pro-gki.yml`：GitHub Actions 一键编译工作流（AOSP `deprecated/android14-6.1-2023-10` + `clang-r487747c` + SukiSU-Nova `builtin` + SUSFS `v2.4.0` + `kptools-linux` + `kpimg` KPM 注入 + Kconfig/kCFI/ABI 三重硬门禁 + AnyKernel3 打包）。
+- `patches/`：在纯净 AOSP `deprecated/android14-6.1-2023-10` 上 100% 零冲突验证的 5 份补丁：
+  - `00-susfs-gki-android14-6.1.25.patch`：SUSFS `v2.4.0` 面向 `6.1.25` 的完整移植补丁（同步适配 `struct filename.refcnt`）。
+  - `01-meizu-filename-refcnt-abi.patch`：复现原厂 `struct filename.refcnt`（`int` → `atomic_t`，无 `__GENKSYMS__` 保护），还原 86 个漂移 CRC。
   - `02-meizu-qcom-hw-exports.patch`：补齐 `scsi_execute_cmd_len`（UFS）与 `pm_system_irq_wakeup`（Wi-Fi / Glink）。
-  - `03-meizu-smartswap-zram.patch`：按原厂 ARM64 反汇编精确还原 `mem_cgroup_id_put2` 与 `android_vh_smartzram_tune_swappiness`（保留原厂 SmartSwap）。
-- `configs/meizu21pro-smartswap-sukisu.fragment`：SmartSwap + SukiSU-Nova + SUSFS + KPM 精确 Kconfig 碎片。
-- `specs/meizu21pro-12.7.0.0A-abi-baseline.json`：Flyme 12.7.0.0A 机器可校验 ABI 黄金基线。
+  - `03-meizu-smartswap-zram.patch`：按原厂 ARM64 反汇编还原 `mem_cgroup_id_put2`、`android_vh_smartzram_tune_swappiness` 与相关内存回收接口（保留原厂 SmartSwap）。
+  - `04-meizu21pro-kmi-and-kcfi.patch`：补齐剩余 11 个魅族私有 vendor hook 与 `wait_spam_info`，并解除 `shrink_slab` / `mem_cgroup_id_remove` 的 `static` 限制以生成原厂匹配的 kCFI 内联哈希。
+- `configs/meizu21pro-smartswap-sukisu.fragment`：SmartSwap + SukiSU-Nova + SUSFS + KPM + 原厂对齐 Kconfig 碎片。
+- `specs/meizu21pro-12.7.0.0A-abi-baseline.json`：Flyme `12.7.0.0A` 全机 696 模块 3,281 符号的机器可校验 ABI 黄金基线。
 - `scripts/`：
   - `erofs_reader.py`：纯 Python EROFS 只读解包库。
   - `inspect_firmware.py`：解析全量包元数据、`boot.img` / `init_boot.img`（Header v4 + IKCONFIG）及 `vbmeta*.img`。
-  - `audit_abi.py`：解析 `vendor_boot.img` / `vendor_dlkm.img` / `system_dlkm.img` 执行全量 ABI 审计，或校验编译产物 `Module.symvers`（支持 `--require-smartswap`）。
+  - `audit_abi.py`：全量审计 `vendor_boot` / `vendor_dlkm` / `system_dlkm` 符号或校验 `Module.symvers`（支持 `--require-smartswap`）。
   - `diff_btf.py`：从 `boot.img` 内嵌 BTF 比对 AOSP STG 结构体。
-  - `verify_kconfig.py`：编译前强制校验 `.config` 的 29 项不变量。
-  - `repack_boot_v4.py`：纯 Python 重打包原厂 `boot.img`（仅替换 `kernel`，自动剥离旧 AVB Footer；可选 `--with-unsigned-avb` 附加标准无签名 AVB0 SHA-256 Footer）。
-- `llmdoc/`：由 `@tokenroll/llmdoc` V3 管理的持久化架构、约束与刷机/编译指南知识图谱。
+  - `verify_kconfig.py`：编译前强制校验 `.config` 的 **36 项**不变量（含 `LOCALVERSION`、`DAMON=n`、`BLK_CGROUP_IOPRIO=n` 等）。
+  - `align_crc_and_verify_kcfi.py`：校验 6 项 kCFI 内联类型哈希，并将 `Image` 中 `wait_spam_info` 的 `__kcrctab` CRC 对齐为原厂 `0x337267f8` 后回读验证。
+  - `repack_boot_v4.py`：纯 Python 重打包原厂 `boot.img`（Header v4）；`--with-unsigned-avb` 自动保留原厂 `AVB0` `rollback_index` 与全部 `AvbPropertyDescriptor` 并重算 SHA-256 Hash Descriptor。
+- `llmdoc/`：由 `@tokenroll/llmdoc` V3 管理的持久化架构、ABI/kCFI/AVB0 契约与编译刷机指南知识库。
 
-## 快速用法
+---
+
+## 快速刷入与回滚
+
+### 1. 使用预编译 Release（推荐）
+
+前往本仓库 **Releases** 页面下载 `v1.0` 对应镜像并核对 `SHA256SUMS.txt`：
+- **推荐（四合一满血版，含 KPM）**：`boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-KPM-SmartSwap.img`
+- **对照版（无 KPM）**：`boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-noKPM-SmartSwap.img`
 
 ```bash
-# 1. 在 GitHub Actions 手动触发 Build Meizu 21 Pro GKI，下载产物 Image（已注入 KPM）或 AnyKernel3.zip
+# 0. 校验文件完整性
+sha256sum -c SHA256SUMS.txt
 
-# 2. 本地基于原厂 output/boot.img 重打包（自动清除损坏的旧 AVB Footer）
-python scripts/repack_boot_v4.py --kernel path/to/Image --out boot-sukisu.img
+# 1. 进入 Fastboot 并确认当前活跃槽位（a 或 b）
+adb reboot bootloader
+fastboot getvar current-slot
 
-# （仅当 ABL 严格要求存在 AVB Footer 结构时使用无签名标准 Footer 模式）
-python scripts/repack_boot_v4.py --kernel path/to/Image --out boot-sukisu-avb.img --with-unsigned-avb
+# 2. 【关键】若此前用过 Magisk / KernelSU / SukiSU LKM 修补过 init_boot，
+#    请务必先恢复干净的原厂 init_boot.img，否则会与 builtin 内核冲突！
+#    假设当前活跃槽位为 b（若为 a 请替换为 _a）：
+fastboot flash init_boot_b /path/to/stock_init_boot.img
 
-# 3. 刷机（若此前用过 LKM 模式，先恢复原厂 init_boot.img！）
-fastboot flash init_boot output/init_boot.img
-fastboot flash boot boot-sukisu.img
+# 3. 刷入已保留原厂 AVB0 SPL 属性的 boot 镜像
+fastboot flash boot_b boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-KPM-SmartSwap.img
+
+# 4. 重启进入系统，安装配套管理器 SukiSU-Nova (v3.0.0+)
+fastboot reboot
 ```
+
+> [!IMPORTANT]
+> - 魅族 21 Pro 的 ABL 要求 `boot` 分区带有合法 `AVBf` Footer，且必须保留原厂 `AVB0` 的 `rollback_index` 和 `AvbPropertyDescriptor`（`SPL:0x297A`）；自行重打包时**务必添加 `--with-unsigned-avb` 参数**，否则会落回 Fastboot 或因 KeyMint SPL 降级导致无法解密 `/data`。
+> - 内核内置的是 **SukiSU-Nova**（`KernelPatch ABI v2`），请使用配套的 **SukiSU-Nova** 管理器（而非旧版 SukiSU-Ultra）以正常使用 KPM 等全部特性。
+
+### 2. 自行编译与本地重打包
+
+```bash
+# 1. 在 GitHub Actions 手动触发 Build Meizu 21 Pro GKI，下载产物 Image（已用 kptools-linux + kpimg 注入 KPM）
+
+# 2. 基于本机原厂 output/boot.img 重打包（必须带 --with-unsigned-avb 保留原厂 AVB0 属性与 SPL）
+python scripts/repack_boot_v4.py \
+  --stock output/boot.img \
+  --kernel path/to/Image \
+  --out boot-sukisu-nova-avb.img \
+  --with-unsigned-avb
+```
+
+### 3. 一键回滚原厂
+
+如遇任何异常，在 Fastboot 下刷回提前备份的原厂分区即可完整恢复：
+
+```bash
+fastboot flash boot_b /path/to/backup/boot_b.img
+fastboot flash init_boot_b /path/to/backup/init_boot_b.img
+fastboot reboot
+```
+
+---
+
+## 致谢与许可
+
+- 本项目借鉴并感谢以下开源社区项目与研究思路：
+  - [FengFaQ/MEIZU21GKI](https://github.com/FengFaQ/MEIZU21GKI)（SM8650 魅族 `shrink_slab` / `mem_cgroup_id_remove` kCFI 内联哈希、私有 vendor hook、`wait_spam_info` CRC 对齐与 Kconfig 对齐参考）
+  - [SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Ultra) & [SukiSU_patch](https://github.com/SukiSU-Nova/SukiSU_patch)（Builtin KernelSU 与 KPM `kptools-linux` / `kpimg` ABI v2）
+  - [susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu)（SUSFS v2.4.0）
+  - [bmax121/KernelPatch](https://github.com/bmax121/KernelPatch)（KPM 内核模块框架）
+  - [osm0sis/AnyKernel3](https://github.com/osm0sis/AnyKernel3)（通用刷机包模板）
+- 开源协议：**GNU General Public License v2.0 only (`GPL-2.0-only`)**。
