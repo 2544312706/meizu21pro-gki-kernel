@@ -1,5 +1,5 @@
 ---
-description: "零依赖纯 Python 固件二进制取证与 KMI 回归审计流水线：EROFS v1 4KB LZ4 ZERO_PADDING 解析与 BIG_PCLUSTER 硬限制、Android Boot Header v4 / AVB vbmeta / IKCONFIG 检测（不解析 vendor_boot.img）、跨 vendor_boot/vendor_dlkm/system_dlkm 三分区 ELF64 .ko 级联依赖审计、boot.img 内嵌 BTF 与 AOSP STG 结构体 diff 规则，以及 Flyme OTA 回归时 --export-baseline 硬编码模板陷阱。"
+description: "零依赖纯 Python 固件二进制取证与 KMI 回归审计流水线：EROFS v1 4KB LZ4 ZERO_PADDING 解析与 BIG_PCLUSTER 硬限制、Android Boot Header v4 / AVB vbmeta / IKCONFIG 检测（不解析 vendor_boot.img）、跨 vendor_boot/vendor_dlkm/system_dlkm 三分区 ELF64 .ko 级联依赖审计、boot.img 内嵌 BTF 与 AOSP STG 结构体 diff 规则，以及 Flyme OTA 回归时 --export-baseline 模板与 CORE_KMI_SENTINELS / SMARTSWAP_EXPORTS 硬编码常量陷阱。"
 kind: architecture
 code:
   paths:
@@ -21,8 +21,8 @@ relations:
 四支脚本按职责划分如下，数据自底向上流动：
 
 - **`scripts/erofs_reader.py`**：底层只读容器解码库，向 `inspect_firmware.py` 提供 `decompress_lz4_legacy` 与 `parse_cpio`，向 `audit_abi.py` 额外提供 `ErofsReader`。
-- **`scripts/inspect_firmware.py`**：镜像头与配置取证入口，负责 OTA zip 元数据、`boot.img`、`init_boot.img`、`vbmeta.img` 与 `vbmeta_system.img`。**注意边界**：该脚本**不解析 `vendor_boot.img`**（`README.md` 若将 `vendor_boot.img` 归入此处属于文档漂移），`vendor_boot.img` 由 `scripts/audit_abi.py` 负责提取。
-- **`scripts/audit_abi.py`**：全机三分区 `.ko` 提取、跨分区符号解析、级联失败传播、基线契约导出（`--export-baseline`）及自编译 `Module.symvers` 验证门禁（`--verify-symvers`）。
+- **`scripts/inspect_firmware.py`**：镜像头与配置取证入口，负责 OTA zip 元数据、`boot.img`、`init_boot.img`、`vbmeta.img` 与 `vbmeta_system.img`。**注意边界**：该脚本**不解析 `vendor_boot.img`**，后者由 `scripts/audit_abi.py` 负责提取。
+- **`scripts/audit_abi.py`**：全机三分区 `.ko` 提取、跨分区符号解析、级联失败传播、基线契约导出（`--export-baseline`）及自编译 `Module.symvers` 验证门禁（`--verify-symvers`，默认同时校验 6 个 `CORE_KMI_SENTINELS` 核心哨兵，传入 `--require-smartswap` 时额外校验 2 个 `SMARTSWAP_EXPORTS`）。
 - **`scripts/diff_btf.py`**：独立运行的根因定位器，直接从 `boot.img` 抽取内嵌 BTF 并与 AOSP `.stg` 进行 C 结构体比对。
 
 ## 2. 解析假设与非显而易见的硬失败语义
@@ -59,10 +59,11 @@ relations:
 3. 运行 `scripts/diff_btf.py --stg <abi_gki_aarch64.stg>` 将新增 CRC 偏移回溯到具体 C 结构体字段改动，再决定是否需要更新 `gki-compat/abi-compatibility.mdx` 契约。
 
 - **高危陷阱（`--export-baseline` 硬编码模板）**：`scripts/audit_abi.py`（`run_audit`）在传入 `--export-baseline` 时，虽然动态填充模块数量、符号统计、`crc_shifted_symbols` 与 `missing_symbols_in_aosp_head`，但**硬编码了 `Flyme 12.7.0.0A` 设备元数据、`hw_required_missing` 集合、`root_causes` 结论和 `required_kconfig_invariants`**。严禁在新 OTA 上盲目执行 `--export-baseline` 并直接提交产物，否则会静默生成新数据与旧根因混杂的错误基线；必须先完成人工根因研判并同步更新脚本中的硬编码模板。
+- **高危陷阱（`verify_symvers` 顶层硬编码常量）**：`scripts/audit_abi.py` 顶层的 `CORE_KMI_SENTINELS`（6 项）与 `SMARTSWAP_EXPORTS`（2 项）同样**硬编码为 `Flyme 12.7.0.0A` CRC 值且不从 `--baseline` JSON 读取**。Flyme OTA 回归更新基线后，即使传入新 `--baseline` 文件，`--verify-symvers` 仍会按旧固件常量比对这两组符号，必须在更新基线时同步修正脚本顶层常量。
 
 ## 4. 权威锚点
 
 - `scripts/erofs_reader.py`（`ErofsReader`, `decompress_lz4_legacy`, `parse_cpio`）：EROFS v1 / LZ4 / CPIO 只读解码与 `BIG_PCLUSTER` 边界。
 - `scripts/inspect_firmware.py`（`inspect_boot`, `extract_kernel_and_ikconfig`, `parse_avb_vbmeta`, `parse_avb_footer`）：Boot Header v4、`IKCONFIG` 与 AVB 取证。
-- `scripts/audit_abi.py`（`load_device_modules`, `parse_elf64_ko`, `run_audit`, `verify_symvers`）：三分区模块审计、级联算法与基线导出模板。
+- `scripts/audit_abi.py`（`load_device_modules`, `parse_elf64_ko`, `run_audit`, `verify_symvers`, `CORE_KMI_SENTINELS`, `SMARTSWAP_EXPORTS`）：三分区模块审计、级联算法、硬编码门禁常量与基线导出模板。
 - `scripts/diff_btf.py`（`load_btf_from_boot`, `flatten_btf`, `parse_stg_structs`, `norm_arr`）：内嵌 BTF 提取与 STG 结构体 diff 规则。
