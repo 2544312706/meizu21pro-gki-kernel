@@ -102,8 +102,9 @@ jobs:
           PATH: ${{ github.workspace }}/clang/bin:${{ env.PATH }}
         run: |
           MAKE_ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-"
-          # Install UAPI headers so SukiSU-Nova preinit runner builds cleanly
-          make $MAKE_ARGS headers_install INSTALL_HDR_PATH=out/usr
+          # Install UAPI headers into $(objtree)/usr so SukiSU-Nova preinit runner builds cleanly
+          make $MAKE_ARGS headers_install INSTALL_HDR_PATH="$GITHUB_WORKSPACE/kernel/out/usr"
+          test -f out/usr/include/linux/unistd.h
           make $MAKE_ARGS -j"$(nproc)" Image modules
 
       - name: Enforce Meizu 21 Pro ABI + SmartSwap Module.symvers gate
@@ -113,10 +114,11 @@ jobs:
             --verify-symvers "$GITHUB_WORKSPACE/kernel/out/Module.symvers" \
             --require-smartswap
 
-      - name: Patch Image with SukiSU KPM (patch_linux)
+      - name: Save unpatched Image & patch with SukiSU KPM (patch_linux)
         if: ${{ inputs.enable_kpm }}
         working-directory: ${{ github.workspace }}/kernel/out/arch/arm64/boot
         run: |
+          cp Image Image.unpatched
           curl -fsSL "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU_patch/main/kpm/patch_linux" -o patch_linux
           chmod +x patch_linux
           ./patch_linux
@@ -128,6 +130,9 @@ jobs:
         run: |
           mkdir -p "$GITHUB_WORKSPACE/dist"
           cp "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image" "$GITHUB_WORKSPACE/dist/Image"
+          if [ -f "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image.unpatched" ]; then
+            cp "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image.unpatched" "$GITHUB_WORKSPACE/dist/Image-unpatched"
+          fi
           cp "$GITHUB_WORKSPACE/kernel/out/Module.symvers" "$GITHUB_WORKSPACE/dist/Module.symvers"
           cp "$GITHUB_WORKSPACE/kernel/out/.config" "$GITHUB_WORKSPACE/dist/kernel.config"
 
