@@ -45,6 +45,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/clang"
           curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/clang-r487747c.tar.gz" \
             | tar -xz -C "$GITHUB_WORKSPACE/clang"
+          echo "$GITHUB_WORKSPACE/clang/bin" >> "$GITHUB_PATH"
           "$GITHUB_WORKSPACE/clang/bin/clang" --version
 
       - name: Clone AOSP android14-6.1 kernel source
@@ -84,8 +85,6 @@ jobs:
 
       - name: Configure kernel & enforce Kconfig gate
         working-directory: ${{ github.workspace }}/kernel
-        env:
-          PATH: ${{ github.workspace }}/clang/bin:${{ env.PATH }}
         run: |
           MAKE_ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-"
           make $MAKE_ARGS gki_defconfig
@@ -98,8 +97,6 @@ jobs:
 
       - name: Build Image and Module.symvers
         working-directory: ${{ github.workspace }}/kernel
-        env:
-          PATH: ${{ github.workspace }}/clang/bin:${{ env.PATH }}
         run: |
           MAKE_ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-"
           # Install UAPI headers into $(objtree)/usr so SukiSU-Nova preinit runner builds cleanly
