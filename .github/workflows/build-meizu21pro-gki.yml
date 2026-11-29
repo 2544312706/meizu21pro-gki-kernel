@@ -12,9 +12,9 @@ on:
         required: false
         default: "-android14-11-maybe-dirty"
       enable_kpm:
-        description: "Patch final Image with SukiSU KPM (patch_linux) — NOTE: empirically fails to boot on Meizu 21 Pro 12.7.0.0A; keep false for daily-driver builds"
+        description: "Patch final Image with SukiSU-Nova kptools-linux + kpimg (KernelPatch ABI v2, live-verified on Meizu 21 Pro 12.7.0.0A)"
         type: boolean
-        default: false
+        default: true
 
 jobs:
   build:
@@ -126,17 +126,20 @@ jobs:
             --verify-symvers "$GITHUB_WORKSPACE/kernel/out/Module.symvers" \
             --require-smartswap
 
-      - name: Save unpatched Image & patch with SukiSU KPM (patch_linux)
+      - name: Save unpatched Image & patch with SukiSU-Nova kptools-linux + kpimg (ABI v2)
         if: ${{ inputs.enable_kpm }}
         working-directory: ${{ github.workspace }}/kernel/out/arch/arm64/boot
         run: |
           cp Image Image.unpatched
-          curl -fsSL "https://raw.githubusercontent.com/SukiSU-Ultra/SukiSU_patch/main/kpm/patch_linux" -o patch_linux
-          chmod +x patch_linux
-          ./patch_linux
+          curl -fsSL "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kptools-linux" -o kptools-linux
+          curl -fsSL "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kpimg" -o kpimg
+          chmod +x kptools-linux
+          SKEY="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+          ./kptools-linux -p -i Image -k kpimg -o oImage -s "$SKEY"
           test -s oImage
+          ./kptools-linux -l -i oImage
           mv oImage Image
-          rm -f patch_linux
+          rm -f kptools-linux kpimg
 
       - name: Package AnyKernel3 & raw Image artifacts
         run: |
