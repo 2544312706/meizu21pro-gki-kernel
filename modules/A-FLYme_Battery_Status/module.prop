@@ -1,0 +1,6 @@
+id=A-FLYme_Battery_Status
+name=A-FLYme电池健康度
+version=V6.4.1-mz21pro-fix
+versionCode=71
+author=AieXile (Meizu 21 Pro fix)
+description=实时显示魅族 21 Pro 电池状态、设计容量、当前容量、实际健康度、原厂内核 SOH 基准售后健康度与循环次数（开机与整点自动更新）

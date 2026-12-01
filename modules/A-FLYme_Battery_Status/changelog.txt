@@ -1,0 +1,16 @@
+[2026-12-01] v6.4.1-mz21pro-fix
+- 修复 Meizu 21 Pro (meizu21Pro) 大小写不匹配导致售后健康度显示 N/A
+- 修正售后健康度基准容量：对齐原厂内核 mz_chg_interface.ko soh_show（BA481 冠宇电芯 4930 mAh / ATL 电芯 4877 mAh）
+- 修复 KernelSU / SukiSU 下 cron.sh 无法拉起 busybox crond 导致整点不刷新的问题
+- 优化 battery.sh 优先直读 /sys/class/power_supply/battery 并补齐 crond 极简环境 PATH
+---
+[2026-2-9] v6.4.1
+- 增加更多机型
+- 增加售后健康度
+- 添加安装界面逐行打印效果
+---
+[2025-07-28] v6.3.5
+- 增加刷入时间显示
+- 修改内容显示
+- One Last 更新
+---
