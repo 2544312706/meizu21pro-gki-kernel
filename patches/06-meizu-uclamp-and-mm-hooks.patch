@@ -1,0 +1,329 @@
+From: KernelGKI <kernelgki@local>
+Subject: [PATCH 6/7] meizu21Pro: restore uclamp get/set and activate 9 MM vendor hooks
+
+1. Restore stock Meizu 21 Pro 12.7.0.0A sysctl_sched_uclamp_get (kCFI 0x8d4c5b69)
+   and sysctl_sched_uclamp_set (kCFI 0x06da45e1) in kernel/sched/core.c so
+   vendor_boot/mz_thermal_boost.ko and mz_thermal_log.ko regain uclamp thermal
+   capping and boost control via mzprobe_lookup_function().
+2. Upgrade the 9 Meizu memory optimization vendor hooks in include/trace/hooks/mm.h
+   from TP_PROTO(void *unused) stubs to exact stock TP_PROTO signatures (matching
+   all 9 stock .ko callback kCFI hashes) and wire their real kernel call sites:
+   - mz_mm_vip.ko: android_vh_mm_vip_alloc_harder, android_vh_mm_vip_alloc_harder_stat,
+     android_vh_mm_vip_kvmalloc
+   - mz_mm_protect.ko: android_vh_memcg_filepages_protect,
+     android_vh_memcg_protect_lru_gen_add_folio
+   - mz_compaction_opt.ko: android_vh_extfrag_for_order
+   - mz_watermark_opt.ko: android_vh_watermark_scale_factor,
+     android_vh_tune_watermark_ratio
+   - mz_readahead_opt.ko: android_vh_ra_tuning_max_page
+
+Zero struct layout changes and zero new EXPORT_SYMBOL entries (strict KMI preservation).
+
+---
+ include/linux/mm_inline.h |  4 ++++
+ include/trace/hooks/mm.h  | 41 ++++++++++++++++++++++++---------------
+ kernel/sched/core.c       | 41 +++++++++++++++++++++++++++++++++++++++
+ mm/page_alloc.c           | 22 +++++++++++++++++++--
+ mm/readahead.c            |  2 ++
+ mm/util.c                 |  2 ++
+ mm/vmscan.c               | 18 +++++++++++++++++
+ mm/vmstat.c               |  2 ++
+ 8 files changed, 114 insertions(+), 18 deletions(-)
+
+diff --git a/include/linux/mm_inline.h b/include/linux/mm_inline.h
+index a6662c5f9..58ab84e21 100644
+--- a/include/linux/mm_inline.h
++++ b/include/linux/mm_inline.h
+@@ -217,6 +217,9 @@ static inline void lru_gen_update_size(struct lruvec *lruvec, struct folio *foli
+ 	VM_WARN_ON_ONCE(lru_gen_is_active(lruvec, old_gen) && !lru_gen_is_active(lruvec, new_gen));
+ }
+ 
++extern void _trace_android_vh_memcg_protect_lru_gen_add_folio(int type,
++	struct lru_gen_folio *lrugen, struct lruvec *lruvec, unsigned long *seq);
++
+ static inline bool lru_gen_add_folio(struct lruvec *lruvec, struct folio *folio, bool reclaiming)
+ {
+ 	unsigned long seq;
+@@ -248,6 +251,7 @@ static inline bool lru_gen_add_folio(struct lruvec *lruvec, struct folio *folio,
+ 	else
+ 		seq = lrugen->min_seq[type];
+ 
++	_trace_android_vh_memcg_protect_lru_gen_add_folio(type, lrugen, lruvec, &seq);
+ 	gen = lru_gen_from_seq(seq);
+ 	flags = (gen + 1UL) << LRU_GEN_PGOFF;
+ 	/* see the comment on MIN_NR_GENS about PG_active */
+diff --git a/include/trace/hooks/mm.h b/include/trace/hooks/mm.h
+index 53f79a2fc..a8c4e1902 100644
+--- a/include/trace/hooks/mm.h
++++ b/include/trace/hooks/mm.h
+@@ -13,6 +13,10 @@ struct shmem_inode_info;
+ struct folio;
+ struct page_vma_mapped_walk;
+ struct compact_control;
++struct lruvec;
++struct lru_gen_folio;
++struct zone;
++struct readahead_control;
+ 
+ DECLARE_RESTRICTED_HOOK(android_rvh_shmem_get_folio,
+ 			TP_PROTO(struct shmem_inode_info *info, struct folio **folio),
+@@ -169,34 +173,38 @@ DECLARE_HOOK(android_vh_mm_alloc_pages_may_oom_exit,
+ DECLARE_HOOK(android_vh_adjust_kvmalloc_flags,
+ 	TP_PROTO(unsigned int order, gfp_t *alloc_flags),
+ 	TP_ARGS(order, alloc_flags));
+-/* MZ21PRO_KMI_SHIM: Meizu 21 Pro vendor hooks */
++/* Meizu 21 Pro 12.7.0.0A MM optimization vendor hooks */
+ DECLARE_HOOK(android_vh_extfrag_for_order,
+-	TP_PROTO(void *unused),
+-	TP_ARGS(unused));
++	TP_PROTO(void *info, struct zone *zone, unsigned int order),
++	TP_ARGS(info, zone, order));
+ DECLARE_HOOK(android_vh_memcg_filepages_protect,
+-	TP_PROTO(void *unused),
+-	TP_ARGS(unused));
++	TP_PROTO(struct lruvec *lruvec, int type, bool *protect),
++	TP_ARGS(lruvec, type, protect));
+ DECLARE_HOOK(android_vh_memcg_protect_lru_gen_add_folio,
+-	TP_PROTO(void *unused),
+-	TP_ARGS(unused));
++	TP_PROTO(int type, struct lru_gen_folio *lrugen,
++		struct lruvec *lruvec, unsigned long *seq),
++	TP_ARGS(type, lrugen, lruvec, seq));
+ DECLARE_HOOK(android_vh_mm_vip_alloc_harder,
+-	TP_PROTO(void *unused),
+-	TP_ARGS(unused));
++	TP_PROTO(gfp_t gfp_mask, unsigned int *alloc_flags,
++		int *alloc_harder),
++	TP_ARGS(gfp_mask, alloc_flags, alloc_harder));
+ DECLARE_HOOK(android_vh_mm_vip_alloc_harder_stat,
+-	TP_PROTO(void *unused),
+-	TP_ARGS(unused));
++	TP_PROTO(unsigned int alloc_flags, unsigned long alloc_start,
++		unsigned int order),
++	TP_ARGS(alloc_flags, alloc_start, order));
+ DECLARE_HOOK(android_vh_mm_vip_kvmalloc,
+-	TP_PROTO(void *unused),
+-	TP_ARGS(unused));
++	TP_PROTO(gfp_t *kmalloc_flags),
++	TP_ARGS(kmalloc_flags));
+ DECLARE_HOOK(android_vh_ra_tuning_max_page,
+-	TP_PROTO(void *unused),
+-	TP_ARGS(unused));
++	TP_PROTO(struct readahead_control *ractl,
++		unsigned long *max_pages),
++	TP_ARGS(ractl, max_pages));
+ DECLARE_HOOK(android_vh_tune_watermark_ratio,
+-	TP_PROTO(void *unused),
+-	TP_ARGS(unused));
++	TP_PROTO(unsigned int *ratio),
++	TP_ARGS(ratio));
+ DECLARE_HOOK(android_vh_watermark_scale_factor,
+-	TP_PROTO(void *unused),
+-	TP_ARGS(unused));
++	TP_PROTO(int *watermark_scale_factor),
++	TP_ARGS(watermark_scale_factor));
+ 
+ #endif /* _TRACE_HOOK_MM_H */
+ 
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index f331b567f..a1b2c3d4e 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -1875,6 +1875,51 @@ done:
+ 
+ 	return result;
+ }
++
++void sysctl_sched_uclamp_get(unsigned int *min, unsigned int *max);
++void sysctl_sched_uclamp_get(unsigned int *min, unsigned int *max)
++{
++	if (!min || !max)
++		return;
++
++	mutex_lock(&uclamp_mutex);
++	*min = sysctl_sched_uclamp_util_min;
++	*max = sysctl_sched_uclamp_util_max;
++	mutex_unlock(&uclamp_mutex);
++}
++
++int sysctl_sched_uclamp_set(unsigned int min, unsigned int max);
++int sysctl_sched_uclamp_set(unsigned int min, unsigned int max)
++{
++	int ret = -EINVAL;
++
++	mutex_lock(&uclamp_mutex);
++	if (min > max || max > SCHED_CAPACITY_SCALE || min > SCHED_CAPACITY_SCALE)
++		goto done;
++
++	if (sysctl_sched_uclamp_util_min == min &&
++	    sysctl_sched_uclamp_util_max == max) {
++		ret = 0;
++		goto done;
++	}
++
++	if (sysctl_sched_uclamp_util_min != min) {
++		sysctl_sched_uclamp_util_min = min;
++		uclamp_se_set(&uclamp_default[UCLAMP_MIN], min, false);
++	}
++	if (sysctl_sched_uclamp_util_max != max) {
++		sysctl_sched_uclamp_util_max = max;
++		uclamp_se_set(&uclamp_default[UCLAMP_MAX], max, false);
++	}
++
++	static_branch_enable(&sched_uclamp_used);
++	uclamp_update_root_tg();
++	ret = 0;
++
++done:
++	mutex_unlock(&uclamp_mutex);
++	return ret;
++}
+ #endif
+ #endif
+ 
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index c4d5e6f70..112233445 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -4957,6 +4957,13 @@ gfp_to_alloc_flags(gfp_t gfp_mask)
+ 		alloc_flags &= ~ALLOC_CPUSET;
+ 	} else if (unlikely(rt_task(current)) && in_task())
+ 		alloc_flags |= ALLOC_HARDER;
++	else {
++		int alloc_harder = 0;
++
++		trace_android_vh_mm_vip_alloc_harder(gfp_mask, &alloc_flags, &alloc_harder);
++		if (alloc_harder)
++			alloc_flags |= ALLOC_HARDER;
++	}
+ 
+ 	alloc_flags = gfp_to_alloc_flags_cma(gfp_mask, alloc_flags);
+ 
+@@ -5194,6 +5201,8 @@ restart:
+ 	if (page)
+ 		goto got_pg;
+ 
++	trace_android_vh_mm_vip_alloc_harder_stat(alloc_flags, alloc_start, order);
++
+ 	/*
+ 	 * For costly allocations, try direct compaction first, as it's likely
+ 	 * that we have enough base pages and don't need to reclaim. For non-
+@@ -8857,6 +8866,7 @@ static void __setup_per_zone_wmarks(void)
+ 	unsigned long lowmem_pages = 0;
+ 	struct zone *zone;
+ 	unsigned long flags;
++	unsigned int ratio = 1;
+ 
+ 	/* Calculate total number of !ZONE_HIGHMEM pages */
+ 	for_each_zone(zone) {
+@@ -8897,13 +8907,17 @@ static void __setup_per_zone_wmarks(void)
+ 		 * scale factor in proportion to available memory, but
+ 		 * ensure a minimum size on small systems.
+ 		 */
++		trace_android_vh_watermark_scale_factor(&watermark_scale_factor);
+ 		tmp = max_t(u64, tmp >> 2,
+ 			    mult_frac(zone_managed_pages(zone),
+ 				      watermark_scale_factor, 10000));
+ 
++		trace_android_vh_tune_watermark_ratio(&ratio);
+ 		zone->watermark_boost = 0;
+-		zone->_watermark[WMARK_LOW]  = min_wmark_pages(zone) + tmp;
+-		zone->_watermark[WMARK_HIGH] = low_wmark_pages(zone) + tmp;
++		zone->_watermark[WMARK_LOW]  = min_wmark_pages(zone) +
++			div_u64(tmp * 2 * ratio, ratio + 1);
++		zone->_watermark[WMARK_HIGH] = low_wmark_pages(zone) +
++			div_u64(tmp * 2, ratio + 1);
+ 		zone->_watermark[WMARK_PROMO] = high_wmark_pages(zone) + tmp;
+ 
+ 		spin_unlock_irqrestore(&zone->lock, flags);
+diff --git a/mm/readahead.c b/mm/readahead.c
+index 112233445..556677889 100644
+--- a/mm/readahead.c
++++ b/mm/readahead.c
+@@ -590,6 +590,8 @@ static void ondemand_readahead(struct readahead_control *ractl,
+ 	if (req_size > max_pages && bdi->io_pages > max_pages)
+ 		max_pages = min(req_size, bdi->io_pages);
+ 
++	trace_android_vh_ra_tuning_max_page(ractl, &max_pages);
++
+ 	/*
+ 	 * start of file
+ 	 */
+diff --git a/mm/util.c b/mm/util.c
+index 223344556..66778899a 100644
+--- a/mm/util.c
++++ b/mm/util.c
+@@ -581,6 +581,8 @@ void *kvmalloc_node(size_t size, gfp_t flags, int node)
+ 
+ 		/* nofail semantic is implemented by the vmalloc fallback */
+ 		kmalloc_flags &= ~__GFP_NOFAIL;
++
++		trace_android_vh_mm_vip_kvmalloc(&kmalloc_flags);
+ 	}
+ 	trace_android_vh_adjust_kvmalloc_flags(get_order(size), &kmalloc_flags);
+ 
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 81878f72e..998877665 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -72,6 +72,7 @@
+ 
+ #undef CREATE_TRACE_POINTS
+ #include <trace/hooks/vmscan.h>
++#include <trace/hooks/mm.h>
+ 
+ struct scan_control {
+ 	/* How many pages shrink_list() should reclaim */
+@@ -4828,11 +4829,18 @@
+ /******************************************************************************
+  *                          the eviction
+  ******************************************************************************/
+ 
++void _trace_android_vh_memcg_protect_lru_gen_add_folio(int type,
++	struct lru_gen_folio *lrugen, struct lruvec *lruvec, unsigned long *seq)
++{
++	trace_android_vh_memcg_protect_lru_gen_add_folio(type, lrugen, lruvec, seq);
++}
++
+ static bool sort_folio(struct lruvec *lruvec, struct folio *folio, struct scan_control *sc,
+ 		       int tier_idx)
+ {
+ 	bool success;
++	bool protect = false;
+ 	int gen = folio_lru_gen(folio);
+ 	int type = folio_is_file_lru(folio);
+ 	int zone = folio_zonenum(folio);
+@@ -4895,6 +4904,13 @@ static bool sort_folio(struct lruvec *lruvec, struct folio *folio, struct scan_c
+ 		return true;
+ 	}
+ 
++	trace_android_vh_memcg_filepages_protect(lruvec, type, &protect);
++	if (protect && gen == lru_gen_from_seq(lrugen->min_seq[type])) {
++		gen = folio_inc_gen(lruvec, folio, false);
++		list_move(&folio->lru, &lrugen->folios[gen][type][zone]);
++		return true;
++	}
++
+ 	return false;
+ }
+ 
+diff --git a/mm/vmstat.c b/mm/vmstat.c
+index 334455667..778899aab 100644
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -30,6 +30,7 @@
+ #include <linux/page_owner.h>
+ 
+ #include "internal.h"
++#include <trace/hooks/mm.h>
+ 
+ #ifdef CONFIG_NUMA
+ int sysctl_vm_numa_stat = ENABLE_NUMA_STAT;
+@@ -1117,6 +1118,7 @@ unsigned int extfrag_for_order(struct zone *zone, unsigned int order)
+ 	struct contig_page_info info;
+ 
+ 	fill_contig_page_info(zone, order, &info);
++	trace_android_vh_extfrag_for_order(&info, zone, order);
+ 	if (info.free_pages == 0)
+ 		return 0;
+ 

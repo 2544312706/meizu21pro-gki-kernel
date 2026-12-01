@@ -1,0 +1,126 @@
+From: KernelGKI <kernelgki@local>
+Subject: [PATCH 7/7] selinux: fix access seqno mismatch and delegate selinux_hide to backup_sepolicy
+
+SUSFS overrides [SEL_ACCESS], [SEL_CONTEXT], and selinux_setprocattr with
+susfs_sel_write_access / susfs_sel_write_context / susfs_selinux_setprocattr.
+Unlike SukiSU-Nova's my_write_access / my_write_context / my_setprocattr:
+1. susfs_sel_write_access queries live mutated state->policy and forgets to
+   normalize avd.seqno to 1, leaking the KSU-incremented latest_granting (>= 2)
+   while /sys/fs/selinux/status (fake_status) reports policyload == 1.
+2. When selinux_hide is not running, KSU rules.c still increments
+   policy->latest_granting without updating state->status_page->policyload,
+   creating a seqno vs status.policyload mismatch visible to unprivileged apps.
+
+Delegate UID >= 10000 selinux_hide queries to SukiSU-Nova's backup_sepolicy
+handlers (my_write_access / my_write_context / my_setprocattr) when
+backup_sepolicy is available, normalize avd.seqno = 1 in susfs_sel_write_access
+as fallback, and align sel_write_access avd.seqno with status->policyload for
+unprivileged app UIDs.
+
+---
+ security/selinux/hooks.c     | 11 ++++++++--
+ security/selinux/selinuxfs.c | 37 +++++++++++++++++++++++++++++++-----
+ 2 files changed, 41 insertions(+), 7 deletions(-)
+
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+index 112233445..998877665 100644
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -107,6 +107,8 @@
+ struct selinux_state selinux_state;
+ #ifdef CONFIG_KSU_SUSFS
+ extern bool ksu_selinux_hide_running __read_mostly;
++extern struct selinux_policy *backup_sepolicy;
++extern int my_setprocattr(const char *name, void *value, size_t size);
+ extern int susfs_security_context_to_sid(struct selinux_state *state,
+ 			    const char *scontext, u32 scontext_len, u32 *sid,
+ 			    gfp_t gfp);
+@@ -6834,10 +6836,13 @@ abort_change:
+ 
+ static int handle_selinux_setprocattr(const char *name, void *value, size_t size)
+ {
+-	if ((likely(!strcmp(name, "current") &&
+-				current_uid().val >= 10000 &&
+-				ksu_selinux_hide_running)))
++	if (likely(!strcmp(name, "current") &&
++		   current_uid().val >= 10000 &&
++		   ksu_selinux_hide_running)) {
++		if (likely(backup_sepolicy))
++			return my_setprocattr(name, value, size);
+ 		return susfs_selinux_setprocattr(name, value, size);
++	}
+ 	return selinux_setprocattr(name, value, size);
+ }
+ #endif // #ifdef CONFIG_KSU_SUSFS
+diff --git a/security/selinux/selinuxfs.c b/security/selinux/selinuxfs.c
+index 112233445..998877665 100644
+--- a/security/selinux/selinuxfs.c
++++ b/security/selinux/selinuxfs.c
+@@ -44,10 +44,13 @@
+ #include "ima.h"
+ 
+ #ifdef CONFIG_KSU_SUSFS
++extern struct selinux_policy *backup_sepolicy;
+ extern struct page *fake_status;
+ extern struct static_key_false fake_status_initialize_key;
+ extern bool ksu_selinux_hide_running __read_mostly;
+ extern bool ksu_selinux_hide_enabled __read_mostly;
++extern ssize_t my_write_context(struct file *file, char *buf, size_t size);
++extern ssize_t my_write_access(struct file *file, char *buf, size_t size);
+ extern void initialize_fake_status(void);
+ extern int susfs_security_context_str_to_sid(struct selinux_state *state,
+ 				const char *scontext, u32 *sid, gfp_t gfp);
+@@ -783,8 +786,11 @@ out:
+ }
+ 
+ static ssize_t handle_sel_write_context(struct file *file, char *buf, size_t size) {
+-	if ((likely(current_uid().val >= 10000 && ksu_selinux_hide_running)))
++	if (likely(current_uid().val >= 10000 && ksu_selinux_hide_running)) {
++		if (likely(backup_sepolicy))
++			return my_write_context(file, buf, size);
+ 		return susfs_sel_write_context(file, buf, size);
++	}
+ 	return sel_write_context(file, buf, size);
+ }
+ #endif // #ifdef CONFIG_KSU_SUSFS
+@@ -1038,6 +1044,19 @@ static ssize_t sel_write_access(struct file *file, char *buf, size_t size)
+ 
+ 	security_compute_av_user(state, ssid, tsid, tclass, &avd);
+ 
++#ifdef CONFIG_KSU_SUSFS
++	if (current_uid().val >= 10000) {
++		struct page *status_page = READ_ONCE(state->status_page);
++
++		if (status_page) {
++			struct selinux_kernel_status *st = page_address(status_page);
++			u32 policyload = READ_ONCE(st->policyload);
++
++			if (policyload && avd.seqno > policyload)
++				avd.seqno = policyload;
++		}
++	}
++#endif
+ 	length = scnprintf(buf, SIMPLE_TRANSACTION_LIMIT,
+ 			  "%x %x %x %x %u %x",
+ 			  avd.allowed, 0xffffffff,
+@@ -1090,6 +1109,7 @@ static ssize_t susfs_sel_write_access(struct file *file, char *buf, size_t size)
+ 
+ 	susfs_security_compute_av_user(state, ssid, tsid, tclass, &avd);
+ 
++	avd.seqno = 1;
+ 	length = scnprintf(buf, SIMPLE_TRANSACTION_LIMIT,
+ 			  "%x %x %x %x %u %x",
+ 			  avd.allowed, 0xffffffff,
+@@ -1103,8 +1123,11 @@ out:
+ 
+ static ssize_t handle_sel_write_access(struct file *file, char *buf, size_t size)
+ {
+-	if ((likely(current_uid().val >= 10000 && ksu_selinux_hide_running)))
++	if (likely(current_uid().val >= 10000 && ksu_selinux_hide_running)) {
++		if (likely(backup_sepolicy))
++			return my_write_access(file, buf, size);
+ 		return susfs_sel_write_access(file, buf, size);
++	}
+ 	return sel_write_access(file, buf, size);
+ }
+ #endif // #ifdef CONFIG_KSU_SUSFS

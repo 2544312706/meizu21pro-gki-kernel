@@ -75,7 +75,7 @@ jobs:
             patch -p1 --forward < "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch"
           fi
 
-      - name: Apply Meizu 21 Pro 12.7.0.0A ABI, hardware, SmartSwap, kCFI & SUSFS hotpath patches
+      - name: Apply Meizu 21 Pro 12.7.0.0A ABI, hardware, SmartSwap, kCFI, MM/uclamp & SELinux patches
         working-directory: ${{ github.workspace }}/kernel
         run: |
           for p in \
@@ -83,7 +83,9 @@ jobs:
             "$GITHUB_WORKSPACE/repo/patches/02-meizu-qcom-hw-exports.patch" \
             "$GITHUB_WORKSPACE/repo/patches/03-meizu-smartswap-zram.patch" \
             "$GITHUB_WORKSPACE/repo/patches/04-meizu21pro-kmi-and-kcfi.patch" \
-            "$GITHUB_WORKSPACE/repo/patches/05-susfs-hotpath-perf.patch"; do
+            "$GITHUB_WORKSPACE/repo/patches/05-susfs-hotpath-perf.patch" \
+            "$GITHUB_WORKSPACE/repo/patches/06-meizu-uclamp-and-mm-hooks.patch" \
+            "$GITHUB_WORKSPACE/repo/patches/07-selinux-hide-access-seqno.patch"; do
             echo "==> Applying $(basename "$p")"
             git apply --check "$p"
             git apply "$p"
@@ -105,6 +107,11 @@ jobs:
 
       - name: Build Image and Module.symvers
         working-directory: ${{ github.workspace }}/kernel
+        env:
+          KBUILD_BUILD_USER: "build-user"
+          KBUILD_BUILD_HOST: "build-host"
+          KBUILD_BUILD_VERSION: "1"
+          KBUILD_BUILD_TIMESTAMP: "Mon Oct 26 18:22:00 UTC 2026"
         run: |
           MAKE_ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-"
           # Install UAPI headers into $(objtree)/usr so SukiSU-Nova preinit runner builds cleanly
@@ -112,7 +119,7 @@ jobs:
           test -f out/usr/include/linux/unistd.h
           make $MAKE_ARGS KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j"$(nproc)" Image modules
 
-      - name: Verify 6 kCFI inline hashes, align wait_spam_info CRC & enforce ABI gate
+      - name: Verify 17 kCFI hashes, align wait_spam_info CRC & enforce ABI gate
         working-directory: ${{ github.workspace }}/repo
         run: |
           python3 scripts/align_crc_and_verify_kcfi.py \

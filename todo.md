@@ -1,0 +1,46 @@
+# KernelGKI 性能优化与原厂调优还原 TODO
+
+针对 **Meizu 21 Pro (`meizu21Pro` / `m2481`, Flyme `12.7.0.0A`, 6.1.25)** 自编译 GKI 内核的后续功耗与流畅度优化清单（按理论影响优先级排序）。
+
+---
+
+## P0（影响最大：功耗 / 温控）：还原 `sysctl_sched_uclamp_get` / `sysctl_sched_uclamp_set`
+
+- **问题根因**：
+  - `vendor_boot/mz_thermal_boost.ko`（开机默认加载）与 `vendor_boot/mz_thermal_log.ko` 通过 `mzprobe_lookup_function()` 动态查找原厂内核私有符号 `sysctl_sched_uclamp_get` / `sysctl_sched_uclamp_set`。
+  - 当前 AOSP `deprecated/android14-6.1-2023-10` 内核无此二函数（模块内有判空保护不崩溃，但功能静默失效）。
+- **理论影响**：
+  - **功耗 / 发热侧**：温控策略通过压低 `uclamp_max` 温和限制调度算力与大核倾向的通道落空，中高负载发热场景下功耗可能偏高、温升更快（直到触发 `freq_qos` 硬频点降频）。
+  - **流畅度侧**：场景 boost 通过抬高 `uclamp_min` 提升瞬时响应的通道同样失效。
+- **实现计划**：
+  - [x] 从原厂 `output/boot.img` 反汇编 `sysctl_sched_uclamp_get` 与 `sysctl_sched_uclamp_set` 的精确实现与函数签名（含 kCFI 类型哈希核验：`0x8d4c5b69` / `0x06da45e1`）。
+  - [x] 在 `kernel/sched/core.c` 中复刻并保持全局可见（`patches/06-meizu-uclamp-and-mm-hooks.patch`，非 `static`，`kallsyms` / `mzprobe_lookup_function` 可查找到且 kCFI 哈希与 `mz_thermal_boost.ko` / `mz_thermal_log.ko` 间接调用一致）。
+  - [x] 验证零 KMI CRC 漂移（696 模块 3,281/3,281 符号 100% 匹配）、17/17 kCFI 匹配（含新增 2 项 uclamp 间调 kCFI）；待刷机后真机确认 `mz_thermal_boost` 日志生效。
+
+---
+
+## P1（影响第二：重度多任务流畅度）：将 `patches/04` 魅族内存调优空桩 Hook 升级为真实插桩
+
+- **问题根因**：
+  - `patches/04-meizu21pro-kmi-and-kcfi.patch` 中补齐的 9 个内存相关魅族私有 vendor hook 当前为 `TP_PROTO(void *unused)` 空桩且内核热路径无调用点。
+  - `vendor_dlkm/modules.load` 中默认开机加载的以下 5 个原厂调优模块虽零缺失加载，但对应优化回调永远不会被触发：
+    1. **`mz_mm_vip.ko`**（优先级最高）：`android_vh_mm_vip_alloc_harder`、`android_vh_mm_vip_alloc_harder_stat`、`android_vh_mm_vip_kvmalloc` —— 内存吃紧时失去前台 VIP 进程优先分配与加速通道，更易陷入 `alloc_pages_slowpath` 直接回收导致微卡顿。
+    2. **`mz_mm_protect.ko`**（优先级最高）：`android_vh_memcg_filepages_protect`、`android_vh_memcg_protect_lru_gen_add_folio`（对应原厂 `CONFIG_MZ_MM_PROTECT=y`） —— 失去对关键 cgroup 文件页的 MGLRU 回收保护，多任务切换更易触发 page cache refault / 切回重载。
+    3. **`mz_compaction_opt.ko`**：`android_vh_extfrag_for_order` —— 高阶连续内存外部碎片整理优化完全失效。
+    4. **`mz_watermark_opt.ko`**：`android_vh_tune_watermark_ratio`、`android_vh_watermark_scale_factor` —— 动态内存水位线调优失效，kswapd 异步回收提前量退回默认。
+    5. **`mz_readahead_opt.ko`**：`android_vh_ra_tuning_max_page` —— 针对 VIP 任务的动态预读上限调节失效。
+- **实现计划**：
+  - [x] 反汇编原厂 `output/boot.img` 与 5 个 `.ko` 模块，还原全部 9 个 hook 的真实 `TP_PROTO` 参数列表、调用位置与回调 kCFI 签名（`patches/06-meizu-uclamp-and-mm-hooks.patch`，9/9 `__traceiter_*` 回调 kCFI 哈希 100% 精确匹配）。
+  - [x] 核对零 `struct` 布局改动，已通过 696 模块 `Module.symvers` 3,281/3,281 全量符号零漂移校验。
+  - [ ] 真机刷入 `v1.2` 后验证 `/proc/mz_memory/*` 统计计数（如 `vip_alloc_harder_promote_count`、`mm_protect` 等）实际递增且无 `Oops` / `CFI failure`。
+
+---
+
+## 已完成
+
+- [x] **v1.2（WSL2 本地构建完成，待真机刷入验证）**：
+  - `patches/06-meizu-uclamp-and-mm-hooks.patch`：还原 P0 (`sysctl_sched_uclamp_get/set`) 与 P1（全部 9 个魅族 MM 调优 vendor hook 真实插桩）。
+  - `patches/07-selinux-hide-access-seqno.patch`：修复春秋检测 `SELinux access seqno` 异常（`selinux_hide` 委托至 SukiSU-Nova 纯净 `backup_sepolicy` 路径并强制对齐 `avd.seqno` 与 `status->policyload`）。
+  - 原厂 Kbuild 身份环境变量对齐（`build-user@build-host`、`#1 SMP PREEMPT Mon Oct 26 18:22:00 UTC 2026`），修复 `Tampered kernel` 构建特征泄露。
+  - `scripts/align_crc_and_verify_kcfi.py` 扩展至 17/17 kCFI 门禁（8 内联 + 9 traceiter 回调），全部硬门禁一次通过。
+- [x] **v1.1（`patches/05-susfs-hotpath-perf.patch`）**：修复 SUSFS 自身 3 处热路径开销（`fs/readdir.c` 遍历目录前置 `susfs_is_current_app_uid()` 短路、`fs/proc/task_mmu.c` 补齐 `susfs_is_inode_sus_kstat()` 位检测、`fs/susfs.c` 默认静默内核日志并保留动态开关），已完成真机实测与 Release 发布。
