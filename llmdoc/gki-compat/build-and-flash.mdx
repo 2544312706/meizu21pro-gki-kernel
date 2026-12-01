@@ -1,5 +1,5 @@
 ---
-description: "魅族 21 Pro（Flyme 12.7.0.0A，6.1.25）内置 GKI 编译、三重硬门禁与刷写指南：LKM 分界、CI 顺序（patches/00..04、KCFLAGS=-D__ANDROID_COMMON_KERNEL__、verify_kconfig 36 项 -> align_crc_and_verify_kcfi kCFI/wait_spam_info CRC -> audit_abi 须先于 KPM）、废弃旧 patch_linux 改用 SukiSU-Nova kptools-linux + kpimg（0xe00 ABI v2，配 SukiSU-Nova 管理器）、repack_boot_v4.py 实机必传 --with-unsigned-avb 保留 AVB0 rollback_index 与属性（防 ABL 拒载或 KeyMint SPL 0x297A 降级致 fs_mgr_mount_all 失败退 Recovery）、v1.0 真机实证与回滚排障。"
+description: "魅族 21 Pro（Flyme 12.7.0.0A，6.1.25）内置 GKI 编译、三重硬门禁与刷写指南：LKM 分界、CI 与本地/WSL2 顺序（patches/00..07 硬依赖、4 项原厂 KBUILD_BUILD_USER/HOST/VERSION/TIMESTAMP 身份变量对齐 /proc/version 防 Tampered kernel、KCFLAGS=-D__ANDROID_COMMON_KERNEL__、verify_kconfig 36 项 -> align_crc_and_verify_kcfi 17 项 kCFI/wait_spam_info CRC -> audit_abi 须先于 KPM）、上游未锁 SHA 漂移面、SukiSU-Nova kptools-linux + kpimg（0xe00 ABI v2）、repack_boot_v4.py 必传 --with-unsigned-avb 保留 AVB0 SPL 0x297A、设备侧禁 spoof_uname/开 selinux_hide、v1.0/v1.1 真机实证 vs v1.2 门禁通关待实刷验收与回滚排障。"
 kind: guide
 code:
   paths:
@@ -31,22 +31,25 @@ relations:
 1. 用 `scripts/inspect_firmware.py` 确认设备固件仍为 Flyme `12.7.0.0A`；已升级 OTA 则**中止**，先按 `forensics/binary-forensics-pipeline.mdx` 重新审计。
 2. 离线备份原厂 `boot_a`/`boot_b`、`init_boot_a`/`init_boot_b`（及 `vbmeta*`），确认当前 A/B 槽位。
 3. **LKM 切 GKI**：若此前修补过 `init_boot`，刷内置 GKI `boot.img` 前**必须先刷回原厂 `init_boot.img`**，避免残留 LKM ramdisk hook 冲突。
-4. **管理器匹配**：内核内置 **SukiSU-Nova（KernelPatch `0xe00` ABI v2）**，用户态必须安装配套的 **SukiSU-Nova（v3.0.0+）** 管理器（不可混用旧版 SukiSU-Ultra）。
+4. **管理器与设备侧开关匹配**：内核内置 **SukiSU-Nova（KernelPatch `0xe00` ABI v2）**，用户态必须安装配套的 **SukiSU-Nova（v3.0.0+）** 管理器（不可混用旧版 SukiSU-Ultra）。刷入 `v1.2`（原厂 banner 对齐 + `patches/07`）后，须在设备侧**关闭冲突的 SUSFS `spoof_uname`**（避免覆写已与原厂逐字节一致的 `/proc/version`），并在管理器中**启用 SukiSU-Nova `selinux_hide`** 以激活 `backup_sepolicy` 委托路径。
 
 ## 构建顺序约束
 
-主路径为 `.github/workflows/build-meizu21pro-gki.yml`（默认分支 `deprecated/android14-6.1-2023-10`、默认 `localversion=-android14-11-maybe-dirty`，原厂同版 `clang-r487747c` 通过 `GITHUB_PATH` 前置注入）；本地复现必须保持同等顺序：
+主路径为 `.github/workflows/build-meizu21pro-gki.yml`（默认分支 `deprecated/android14-6.1-2023-10`、默认 `localversion=-android14-11-maybe-dirty`，原厂同版 `clang-r487747c` 通过 `GITHUB_PATH` 前置注入）；本地/WSL2 复现必须保持同等顺序与环境变量：
 
-1. 集成 SukiSU-Nova (`builtin`) 与 SUSFS：当 `kernel_branch` 含 `2023-10` 时，拷贝上游 `susfs4ksu` 的 `fs/` 与 `include/linux/` 源文件并应用仓内校准的 `patches/00-susfs-gki-android14-6.1.25.patch`（零 `include/` 改动）；随后串行应用 `patches/01..04`。
+1. 集成 SukiSU-Nova (`builtin`) 与 SUSFS：当 `kernel_branch` 含 `2023-10` 时，拷贝上游 `susfs4ksu` 的 `fs/` 与 `include/linux/` 源文件并应用仓内校准的 `patches/00-susfs-gki-android14-6.1.25.patch`（零 `include/` 改动）；随后严格按序串行应用 **`patches/01..07`**。
+   - **硬顺序依赖**：`patches/05` 与 `patches/07` 必须在 `patches/00`（及 `susfs4ksu` / `SukiSU-Nova` 集成）之后应用；`patches/06` 必须在 `patches/04` 之后应用（原位改写 `include/trace/hooks/mm.h` 声明）；`patches/07` 链接依赖 `SukiSU-Nova` 提供的非 `static` 符号。
 2. 打补丁后立即**删除 `android/abi_gki_protected_exports_*` 并 `touch .scmversion`**，防止受保护导出列表拦截魅族自定义导出或篡改 `vermagic`。
 3. 合并 fragment、显式设置 `CONFIG_LOCALVERSION` 并禁用 `CONFIG_LOCALVERSION_AUTO` 后执行 `olddefconfig`，立即运行 Kconfig 门禁。
-4. **编译前先 `make headers_install`**：安装路径须为绝对路径 `INSTALL_HDR_PATH="$GITHUB_WORKSPACE/kernel/out/usr"` 并核验 `out/usr/include/linux/unistd.h`（供 SukiSU-Nova preinit runner 编译）；内核编译必须传入 **`KCFLAGS="-D__ANDROID_COMMON_KERNEL__"`**。
+4. **原厂 Kbuild 身份环境变量与编译前 `headers_install`**：CI 与本地/WSL2 编译均须导出 4 项原厂身份变量以与原厂 `boot.img` `/proc/version` 逐字节对齐（防泄露宿主机名/时间戳触发 `Tampered kernel` 检测）：
+   - `KBUILD_BUILD_USER=build-user`、`KBUILD_BUILD_HOST=build-host`、`KBUILD_BUILD_VERSION=1`、`KBUILD_BUILD_TIMESTAMP="Mon Oct 26 18:22:00 UTC 2026"`。
+   - 编译前先执行 `make headers_install`（绝对路径 `INSTALL_HDR_PATH="$GITHUB_WORKSPACE/kernel/out/usr"` 并核验 `out/usr/include/linux/unistd.h`，供 SukiSU-Nova preinit runner 编译）；内核编译必须传入 **`KCFLAGS="-D__ANDROID_COMMON_KERNEL__"`**。
 5. **三重门禁必须先于 KPM 注入（硬顺序约束）**：编译完成后、KPM 二进制修补**之前**，必须依次运行 `align_crc_and_verify_kcfi.py`（依赖未改动 ARM64 `Image` 与 `vmlinux` 节区 1:1 映射）、覆盖回 `out/Module.symvers`，再执行 `audit_abi.py`。
 6. **KPM 修补链（ABI v2）**：门禁全过且 `enable_kpm=true` 时，先备份 `Image` → `Image.unpatched`（产物同步归档 `dist/Image` 与 `dist/Image-unpatched` 供排障隔离），再拉取 **`SukiSU-Nova/SukiSU_patch` 的 `kptools-linux` + `kpimg`**（随机 32 字符 hex SuperKey 注入并以 `-l` 验元数据）。
    - **已实证失效路径**：严禁改回旧 `SukiSU-Ultra/SukiSU_patch` 的 `patch_linux`——其会注入空壳 16B `kpimg` 导致入口跳越文件尾，已在实机证实无法启动。
 
 - **原生 ZRAM 备选分支**：跳过 `patches/03` 并内置 ZRAM 后，Kconfig 门禁与 `--require-smartswap` 均会按 SmartSwap 契约判失败，不能原样复用。
-- **上游未锁 SHA 风险**：SukiSU-Nova、susfs4ksu、`SukiSU-Nova/SukiSU_patch`（KPM 工具）以及 `SukiSU-Ultra/SukiSU_patch`（AnyKernel3 模板）均未锁定 commit SHA；构建或门禁突发异常时优先排查上游漂移。
+- **上游未锁 SHA 风险**：SukiSU-Nova、susfs4ksu、`SukiSU-Nova/SukiSU_patch`（KPM 工具）以及 `SukiSU-Ultra/SukiSU_patch`（AnyKernel3 模板）均未锁定 commit SHA；其中 `susfs4ksu` 改动 `fs/susfs.c` 会直接破坏 `patches/05` 上下文，`SukiSU-Nova` 改名或 `static` 化 `backup_sepolicy` / `my_{setprocattr,write_context,write_access}` 会导致 `patches/07` 编译/链接失败。构建或门禁突发异常时优先排查上游漂移。
 
 ## 三重硬门禁与残余盲区
 
@@ -63,13 +66,13 @@ python3 scripts/audit_abi.py --verify-symvers out/Module.symvers --require-smart
 ```
 
 - `verify_kconfig.py`：强校验 **36 项**不变量（缺失键按 `n` 判定）。
-- `align_crc_and_verify_kcfi.py`：校验 6 项 kCFI 内联哈希，完成 `__ksymtab_strings` 字节比对与 ≥99% `__ksymtab`/`__kcrctab` 映射自检，原位将 `wait_spam_info` CRC 对齐为 `0x337267f8` 并落盘回读验证。
+- `align_crc_and_verify_kcfi.py`：校验 **17 项 kCFI 哈希（8 项入口前 4B 内联哈希 + 9 项 MM `__traceiter_*` 回调 kCFI 立即数）**，完成 `__ksymtab_strings` 字节比对与 ≥99% `__ksymtab`/`__kcrctab` 映射自检，原位将 `wait_spam_info` CRC 对齐为 `0x337267f8` 并落盘回读验证。
 - `audit_abi.py`：校验 6 项 `CORE_KMI_SENTINELS`、86 项漂移 CRC、2 项硬件导出及 2 项原 SmartSwap 导出。
 
 门禁通过后仍须人工复核四类盲区：
 
 1. `verify_kconfig.py` 未校验 `CONFIG_LOCALVERSION` 字符串值本身、`CONFIG_KSU_SUSFS_ENABLE_LOG=y`（及其他 `CONFIG_KSU_SUSFS_*` 子开关）、`CONFIG_SECURITY_DMESG_RESTRICT=n`、`CONFIG_PANIC_TIMEOUT=30`、`CONFIG_DEBUG_INFO_BTF_MODULES=y`、`LTO_NONE`、`KPROBES`、`NFC`，需核对产物 `dist/kernel.config`。
-2. `audit_abi.py` 未覆盖 `patches/03` 新增的 `reclaim_pages` / `__tracepoint_mm_vmscan_kswapd_wake` 及 `patches/04` 的 11 个私有 vendor hook，且核心哨兵仅抽样。
+2. `audit_abi.py` 未覆盖 `patches/03` 新增的 `reclaim_pages` / `__tracepoint_mm_vmscan_kswapd_wake` 与 2 项 binder 空桩 hook（9 项 MM hook 签名与 `wait_spam_info` 现已由 `align_crc_and_verify_kcfi.py` 守卫），核心哨兵仅抽样，且 `patches/05`、`patches/07` 的运行期逻辑不受静态门禁覆盖。
 3. `kptools-linux` 对 `Image` 的二进制改写发生在全部门禁之后，不受上述门禁覆盖。
 4. 本地重打包后的 `boot.img` 仍须用 `scripts/inspect_firmware.py` 复核 Header v4、分区体积与 AVB0 属性。
 
@@ -89,9 +92,15 @@ python3 scripts/repack_boot_v4.py \
 
 ## 实机验证基准与回滚排障
 
-- **实机验证基准（`v1.0`，Meizu 21 Pro `m2481` / Flyme `12.7.0.0A`）**：四合一满血镜像已真机实证通关，核心验收信号如下：
+- **已真机实证基线（`v1.0` / `v1.1`，`patches/00..05`，Meizu 21 Pro `m2481` / Flyme `12.7.0.0A`）**：四合一满血镜像及 `patches/05` 热路径优化与默认静默日志均已真机实证通关，核心验收信号如下：
   - `UefiLog0` 输出 `Ftr OsVer:0x38000 SPL:0x297A`，`/data` 正常解密进入桌面；
   - 开机运行态 472 个加载模块 0 `Unknown symbol` / 0 CRC 失配 / 0 `CFI failure` / 0 `Oops`；
   - `ksud kpm version` 返回 `3584`（`0xe00` ABI v2），SukiSU-Nova `v3.0.0` 与 SUSFS `v2.4.0` 正常工作；
   - 原厂 SmartSwap + `zram0` + `/data/swapfile` 正常启用（`vendor.meizu.smart_zram.init_ok=true`），Wi-Fi / 蓝牙 / 蜂窝通话 / 相机 / 触控正常。
-- **回滚与排障顺序**：卡屏、退回 Recovery 或外设异常时，fastboot 刷回原厂 `boot`（必要时连同 `init_boot`）或切换 A/B 槽位。排查顺序：先核验重打包是否显式传 `--with-unsigned-avb` 且保留 `SPL:0x297A` → 刷入归档的 `dist/Image-unpatched`（或 `enable_kpm=false`）隔离 KPM → 复核产物 `kernel.config` 与上述残余门禁盲区。
+- **待真机实刷验证（`v1.2`，`patches/06..07` + 原厂 Kbuild banner + 17/17 kCFI）**：本地 WSL2 编译与全部硬门禁（3,281/3,281 符号 + 17/17 kCFI）已通过，**尚未完成物理机实刷验证**。刷机后（停用 `spoof_uname`、启用 `selinux_hide`）须核验五项增量信号：
+  1. `/proc/version` 与原厂 `boot.img` banner 逐字节一致（`build-user@build-host`、`#1 SMP PREEMPT Mon Oct 26 18:22:00 UTC 2026`）；
+  2. `mz_thermal_boost.ko` 正常激活 uclamp 通道且全程 0 `CFI failure` / 0 `Oops`；
+  3. `/proc/mz_memory/*` 统计计数（如 `vip_alloc_harder_promote_count`、`mm_protect`）实际递增；
+  4. 应用 UID（`>= 10000`）SELinux `access` 返回 `seqno` 与 `/sys/fs/selinux/status` `policyload` 一致；
+  5. 开机 dmesg 默认静默无 SUSFS 日志刷屏（`ksu_susfs enable_log 1/0` 可运行期切换）。
+- **回滚与排障顺序**：卡屏、退回 Recovery 或外设异常时，fastboot 刷回原厂 `boot`（必要时连同 `init_boot`）或切换 A/B 槽位。排查顺序：先核验重打包是否显式传 `--with-unsigned-avb` 且保留 `SPL:0x297A` → 刷入归档的 `dist/Image-unpatched`（或 `enable_kpm=false`）隔离 KPM → 若 `v1.2` 出现 MM / 温控运行期 `Oops` 或 `CFI failure`，优先回退至已真机实证的 `v1.1`（`patches/00..05`）基线隔离 `patches/06` → 复核产物 `kernel.config` 与上述残余门禁盲区。
