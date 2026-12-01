@@ -38,10 +38,10 @@
 
 ## 已完成
 
-- [x] **v1.3（WSL2 本地构建 & 全套硬门禁通过，待真机刷入验收与 Release 发布）**：
+- [x] **v1.3（真机实测通过 & Release 发布）**：
   - `patches/08-meizu-binder-spam-hooks.patch`：彻底零空桩——将最后 2 个 Binder vendor hook（`android_vh_binder_alloc` / `android_vh_binder_ioctl`）升级为原厂真实签名与调用点，并在 `drivers/android/binder.c` 还原真实函数指针 `int (*wait_spam_info)(void __user *ubuf)`（`genksyms` 原生直接算出原厂 CRC `0x337267f8`，实现源码级零二进制 CRC 改写）。
   - `patches/09-susfs-vfs-inline-fastpath.patch`：针对 `CONFIG_LTO_NONE=y` 无法跨文件内联的限制，在 `fs/namei.c`（7 处）、`fs/stat.c`、`fs/proc/task_mmu.c`、`fs/proc/fd.c` 增加 O(1) 内联位检测快速路径（反汇编确认 `lookup_fast` 编译为单条 `tbz x8, #0x21` 短路），零 `include/` 修改。
-  - `scripts/align_crc_and_verify_kcfi.py` 扩展至 **20/20** kCFI 门禁（8 内联 + 11 `__traceiter_*` 回调 + 1 `binder_ioctl -> wait_spam_info` 间调 `0x89fb613d`），全机 696 模块 3,281 符号零缺失零失配，KPM ABI v2 注入与 AVB0 SPL `0x297A` 重打包全部通过。
+  - `scripts/align_crc_and_verify_kcfi.py` 扩展至 **20/20** kCFI 门禁（8 内联 + 11 `__traceiter_*` 回调 + 1 `binder_ioctl -> wait_spam_info` 间调 `0x89fb613d`），全机 696 模块 3,281 符号零缺失零失配，KPM ABI v2 注入、AVB0 SPL `0x297A` 重打包与真机全套验收均已通过。
 - [x] **v1.2（真机实测通过 & Release 发布）**：
   - `patches/06-meizu-uclamp-and-mm-hooks.patch`：还原 P0 (`sysctl_sched_uclamp_get/set`) 与 P1（全部 9 个魅族 MM 调优 vendor hook 真实插桩）。
   - `patches/07-selinux-hide-access-seqno.patch`：修复春秋检测 `SELinux access seqno` 异常（`selinux_hide` 委托至 SukiSU-Nova 纯净 `backup_sepolicy` 路径并强制对齐 `avd.seqno` 与 `status->policyload`），真机复测春秋检测通过。

@@ -14,7 +14,7 @@
 
 ---
 
-## 实机验证状态（v1.2）
+## 实机验证状态（v1.3）
 
 已在真机 **Meizu 21 Pro (`m2481`) Flyme `12.7.0.0A`** 实机验证全部功能正常运行：
 
@@ -22,11 +22,11 @@
 | :--- | :--- |
 | 内核基线 | AOSP `deprecated/android14-6.1-2023-10`（`6.1.25-android14-11-maybe-dirty`）+ 官方 `clang-r487747c`，`/proc/version` 与原厂字节级一致 |
 | Root 方案 | **SukiSU-Nova `v3.0.0` (`builtin`)**，`uid=0(root)` / `u:r:ksu:s0` 正常 |
-| 隐藏框架 | **SUSFS `v2.4.0`**（含热路径性能优化）+ SukiSU `selinux_hide` 实机生效，春秋检测 `SELinux access seqno` 与 `Tampered kernel` 双项告警均已消除 |
+| 隐藏框架 | **SUSFS `v2.4.0`**（含 `readdir`/`maps` 锁优化 + VFS `lookup_fast`/`stat`/`fd` 内联 O(1) 位检测短路）+ SukiSU `selinux_hide` 实机生效，春秋检测 `SELinux access seqno` 与 `Tampered kernel` 双项告警均已消除 |
 | 内核模块扩展（KPM） | **KernelPatch `0xe00` ABI v2** 实机激活（`ksud kpm version` 返回 `3584 (20:07:48 Oct 27 2026)`） |
-| 全机驱动与符号审计 | 全机 696 个内核模块 **3,281 / 3,281** 符号零缺失零失配；开机 473 个加载模块 0 `Unknown symbol` / 0 CRC 失配 / 0 `CFI failure` / 0 `Oops` |
-| kCFI 哈希校验 | **17 / 17** 项 kCFI 类型哈希（8 项核心/uclamp 内联哈希 + 9 项魅族 MM `__traceiter_*` 回调哈希）100% 匹配 |
-| 原厂温控与内存调优 | 还原 `sysctl_sched_uclamp_get/set`（`mz_thermal_boost` / `mz_thermal_log` 生效）与全部 9 个魅族 MM 调优 vendor hook（`mz_mm_vip` / `mz_mm_protect` / `mz_compaction_opt` / `mz_watermark_opt` / `mz_readahead_opt`） |
+| 全机驱动与符号审计 | 全机 696 个内核模块 **3,281 / 3,281** 符号源码级零缺失零失配（含 `wait_spam_info` 原生 CRC `0x337267f8`，无需二进制改写）；开机 472+ 模块 0 `Unknown symbol` / 0 CRC 失配 / 0 `CFI failure` / 0 `Oops` |
+| kCFI 哈希校验 | **20 / 20** 项 kCFI 类型哈希（8 项核心/uclamp 内联哈希 + 11 项魅族 MM/Binder `__traceiter_*` 回调哈希 + 1 项 `binder_ioctl -> wait_spam_info` 间调哈希）100% 匹配 |
+| 原厂温控、内存与冻结防骚扰（零空桩） | 全机 **11 / 11** 魅族私有 vendor hook 彻底零空桩：还原 `sysctl_sched_uclamp_get/set`（`mz_thermal_boost` / `mz_thermal_log`）、9 项内存调优 hook（`mz_mm_vip` / `mz_mm_protect` / `mz_compaction_opt` / `mz_watermark_opt` / `mz_readahead_opt`）及最后 2 项 Binder 冻结防骚扰 hook 与 `wait_spam_info`（`binder_info`） |
 | 原厂 SmartSwap | 保留 `mem_cgroup_id_put2` 与 `android_vh_smartzram_tune_swappiness`，解锁后 `smartswap` + `zram0` + `/data/swapfile` 正常启用 |
 | AVB0 & `/data` 解密 | 完整保留原厂 `rollback_index=1696464000` 及 `AvbPropertyDescriptor`（`SPL:0x297A`），Android 14 KeyMint 解密正常无退回 Recovery |
 | 基础硬件 | Wi-Fi、蓝牙、蜂窝网络/通话、相机、触控均实测正常 |
@@ -68,9 +68,9 @@
 
 ### 1. 使用预编译 Release（推荐）
 
-前往本仓库 **Releases** 页面下载最新正式版（`v1.2` 及以上）对应镜像并核对 `SHA256SUMS.txt`：
-- **推荐（四合一满血版，含 KPM）**：`boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-KPM-SmartSwap-v1.2.img`
-- **对照版（无 KPM）**：`boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-noKPM-SmartSwap-v1.2.img`
+前往本仓库 **Releases** 页面下载最新正式版（`v1.3` 及以上）对应镜像并核对 `SHA256SUMS.txt`：
+- **推荐（四合一满血版，含 KPM）**：`boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-KPM-SmartSwap-v1.3.img`
+- **对照版（无 KPM）**：`boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-noKPM-SmartSwap-v1.3.img`
 
 ```bash
 # 0. 校验文件完整性
@@ -86,7 +86,7 @@ fastboot getvar current-slot
 fastboot flash init_boot_b /path/to/stock_init_boot.img
 
 # 3. 刷入已保留原厂 AVB0 SPL 属性的 boot 镜像
-fastboot flash boot_b boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-KPM-SmartSwap-v1.2.img
+fastboot flash boot_b boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-KPM-SmartSwap-v1.3.img
 
 # 4. 重启进入系统，安装配套管理器 SukiSU-Nova (v3.0.0+)
 fastboot reboot
