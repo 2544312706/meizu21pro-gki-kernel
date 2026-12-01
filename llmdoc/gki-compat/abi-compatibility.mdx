@@ -1,5 +1,5 @@
 ---
-description: "魅族 21 Pro（Flyme 12.7.0.0A，6.1.25）GKI ABI、kCFI 与运行时契约：LKM/GKI 分界、三大 ABI 根因、SmartSwap 互斥与静默降级、uclamp/9 MM hooks/wait_spam_info 与 17 项 kCFI 门禁、SUSFS 与 SELinux access seqno 契约及门禁盲区。"
+description: "魅族 21 Pro（Flyme 12.7.0.0A，6.1.25）GKI ABI、kCFI 与运行时契约：LKM/GKI 分界、三大 ABI 根因、SmartSwap 互斥与静默降级、11/11 零空桩 hooks（9 MM + 2 Binder）/原生 wait_spam_info 与 20 项 kCFI 门禁、SUSFS VFS 内联快路径与 SELinux access seqno 契约及盲区。"
 kind: architecture
 code:
   paths:
@@ -14,6 +14,8 @@ code:
     - patches/05-susfs-hotpath-perf.patch
     - patches/06-meizu-uclamp-and-mm-hooks.patch
     - patches/07-selinux-hide-access-seqno.patch
+    - patches/08-meizu-binder-spam-hooks.patch
+    - patches/09-susfs-vfs-inline-fastpath.patch
     - configs/meizu21pro-smartswap-sukisu.fragment
 relations:
   related:
@@ -47,19 +49,21 @@ relations:
 - **静默降级**：探测失败时 `init.meizu.smart_zram.sh` 置 `vendor.meizu.smart_zram.init_ok=false` 并**退化为普通 ZRAM（丢失 NAND swap 与 `smartswapd`）而不阻断开机**，仅能通过该属性发现。
 - **备选分支**：运行时依赖（MEMCG/LRU_GEN/loop/deadline/F2FS/LZ4 等）由 fragment 与 `scripts/verify_kconfig.py` 守卫；仅主动放弃 SmartSwap 时才内置 `CONFIG_ZRAM=y` + `CONFIG_ZSMALLOC=y`，严禁混用。
 
-## 私有 KMI、uclamp / 9 MM hooks 与 17 项 kCFI 门禁
+## 私有 KMI、全量零空桩 hooks 与 20 项 kCFI 门禁
 
-`patches/04`、`patches/06` 与 `scripts/align_crc_and_verify_kcfi.py` 协同实现全量零 KMI 漂移与运行期 kCFI 防护：
+`patches/04`、`patches/06`、`patches/08` 与 `scripts/align_crc_and_verify_kcfi.py` 协同实现全量零 KMI 漂移、11/11 零空桩 vendor hook 与运行期 kCFI 防护：
 
-- **vendor hook 分界与真实插桩**：`patches/04` 声明导出 11 项魅族 vendor hook 及 `wait_spam_info`（`binder_info.ko` 仅读 8B 零值），其中**仅 2 项 binder hook**（`android_vh_binder_alloc/ioctl`）保留为无调用点空桩。`patches/06` 将全部 **9 项 MM hook** 升级为精确原厂 `TP_PROTO` 并接通真实调用点（激活 `mz_mm_vip`/`mz_mm_protect`/`mz_compaction_opt`/`mz_watermark_opt`/`mz_readahead_opt`）；为避免 `mm_inline.h` 引入 `<trace/hooks/mm.h>` 形成头文件循环，经 `mm/vmscan.c` 中的 `extern` 包装函数间接调用。
+- **11/11 零空桩 vendor hook 与原生 `wait_spam_info`**：`patches/04` 声明导出 11 项魅族 vendor hook 及 `wait_spam_info` 占位；`patches/06` 将全部 **9 项 MM hook** 升级为精确原厂 `TP_PROTO` 并接通真实调用点（激活 `mz_mm_vip`/`mz_mm_protect`/`mz_compaction_opt`/`mz_watermark_opt`/`mz_readahead_opt`；为避免 `mm_inline.h` 引入 `<trace/hooks/mm.h>` 形成头文件循环，经 `mm/vmscan.c` 中的 `extern` 包装函数间接调用）；`patches/08` 将最后 **2 项 Binder hook**（`android_vh_binder_alloc`/`android_vh_binder_ioctl`）升级为精确原厂签名并接通 `drivers/android/binder_alloc.c` 与 `drivers/android/binder.c` (`binder_ioctl`) 真实调用点，同时移除 `drivers/android/vendor_hooks.c` 占位，在 `drivers/android/binder.c` 还原真实函数指针 `int (*wait_spam_info)(void __user *ubuf)` 并在 `flag == 1` 时分派调用（激活 `vendor_boot/binder_info.ko`）。
 - **去 `static` 与 uclamp 还原**：`patches/04` 移除 `mem_cgroup_id_remove`、`shrink_slab` 的 `static` 以迫使 Clang 生成与原厂一致的内联 kCFI 哈希；`patches/06` 在 `kernel/sched/core.c` 还原非 `static` 全局函数 `sysctl_sched_uclamp_get/set`（**不新增 `EXPORT_SYMBOL`**，由 `mz_thermal_boost/log.ko` 经 `mzprobe_lookup_function()` 动态查找）。全过程**零结构体布局改动、零新增导出**。
-- **17 项 kCFI 核验与 `wait_spam_info` CRC 对齐**：`align_crc_and_verify_kcfi.py` 在未压缩 `Image` 中强制核验 **17 项 kCFI 哈希**（8 项函数入口前 4B 内联哈希 + 9 项 MM `__traceiter_*` 回调 kCFI 立即数；静态解码依赖 `clang-r487747c` 代码生成，更换编译器可能解码失败）。因原厂 BTF 缺失 `wait_spam_info` 私有类型、`genksyms` 无法推导其 CRC，工具在符号串逐字节核对与 ≥99% `__ksymtab`/`__kcrctab` 映射自检通过后，原位将其 CRC 改写为 `0x337267f8` 并回读验证，同步写入 `Module.symvers`。
+- **20 项 kCFI 核验与 `wait_spam_info` 原生 CRC 校验**：`align_crc_and_verify_kcfi.py` 在未压缩 `Image` 中强制核验 **20 项 kCFI 哈希**（8 项函数入口前 4B 内联哈希 + 11 项 `__traceiter_*` 回调 kCFI 立即数［9 MM + 2 Binder］+ 1 项 `binder_ioctl -> wait_spam_info` 间接调用点 kCFI 立即数；静态解码依赖 `clang-r487747c` 的 `movz/movn/movk w17 + cmp w16, w17; b.eq +8; brk` 代码生成，更换编译器可能解码失败）。`patches/08` 还原真实 C 函数指针后，`genksyms` 在源码级**自然生成**与原厂一致的 `wait_spam_info` CRC（`0x337267f8`，需 **0 次二进制改写**）；`align_kcrctab` 保留符号串逐字节核对、≥99% `__ksymtab`/`__kcrctab` 映射自检与存在性门禁，仅在发生漂移时原位兜底改写并回读验证，同步写入 `Module.symvers`。
 
 ## Kconfig 不变量与第三方补丁边界
 
 - **布局不变量**：`scripts/verify_kconfig.py` 强制守卫 36 项核心项（详见该脚本与 fragment）；非显而易见硬约束包括无 LTO 的 Clang kCFI + `KASAN_HW_TAGS`、`CONFIG_TRIM_UNUSED_KSYMS=n`，以及 `CONFIG_DAMON=n`、`CONFIG_BLK_CGROUP_IOPRIO=n`（对齐原厂 `mm_struct`/`PG_*` 布局）；fragment 相对原厂放宽 `CONFIG_PANIC_ON_OOPS=n` 等诊断开关。
-- **零 KMI 污染边界**：内置第三方补丁（SukiSU-Nova、SUSFS）除上述原厂复刻外，**严禁改动公共头文件结构体布局或引起 KMI CRC 漂移**。`patches/00`/`05`/`07` 保持零 `include/` 改动，`patches/06` 仅改 2 处原型/前向声明。
-- **SUSFS 热路径与静默日志**（`patches/05`）：`fs/readdir.c` 与 `show_map_vma` 前置 `susfs_is_current_app_uid()` 与 O(1) `susfs_is_inode_sus_kstat()` 位检测短路，防止系统/root 进程争用 `ilookup()`/`inode_hash_lock`；`fs/susfs.c` 以 `static_key` 使 `CONFIG_KSU_SUSFS_ENABLE_LOG=y` 开机默认编译为 NOP 静默，同时保留 `ksu_susfs enable_log 1/0` 动态切换。
+- **零 KMI 污染边界**：内置第三方补丁（SukiSU-Nova、SUSFS）除上述原厂复刻外，**严禁改动公共头文件结构体布局或引起 KMI CRC 漂移**。`patches/00`/`05`/`07`/`09` 保持零 `include/` 改动，`patches/06`/`08` 仅改私有 hook 原型与前向声明（零结构体布局变更）。
+- **SUSFS 热路径、VFS 内联快路径与静默日志**（`patches/05`、`patches/09`）：
+  - `patches/05`：`fs/readdir.c` 前置 `susfs_is_current_app_uid()` 短路，防止系统/root 进程争用 `ilookup()`/`inode_hash_lock`；`fs/susfs.c` 以 `static_key` 使 `CONFIG_KSU_SUSFS_ENABLE_LOG=y` 开机默认编译为 NOP 静默，同时保留 `ksu_susfs enable_log 1/0` 动态切换。
+  - `patches/09`：因强制 `CONFIG_LTO_NONE=y` 阻断跨 TU 内联 `fs/susfs.c`，基于 `get_fuse_inode(inode)->inode` 等价于 `inode` 且 `AS_FLAGS_SUS_PATH`/`AS_FLAGS_SUS_KSTAT` 均存于 `inode->i_mapping->flags` 的不变量，在 `fs/namei.c`（全部 7 处 `sus_path` 调用点）、`fs/stat.c`、`fs/proc/task_mmu.c`（`show_map_vma`，替换 `patches/05` 跨 TU 检查）与 `fs/proc/fd.c` 注入 TU 局部 `static inline` O(1) `test_bit` 前置守卫，使未标记正常 VFS 路径零跨 TU 调用即短路（零 `include/` 改动）。
 - **SELinux 隐藏委托与 `avd.seqno` 对齐**（`patches/07`）：
   - **根因**：KSU `rules.c` 递增 `policy->latest_granting` 却不更新 `status_page->policyload`；SUSFS 查询活跃策略且未归一化 `avd.seqno`，致应用侧看到 `avd.seqno` 与 `fake_status` (`policyload == 1`) 失配。
   - **不变量**：对 app UID (`>= 10000`)，`selinux_hide` 开启时优先委托 SukiSU-Nova `backup_sepolicy` 处理器（须非空），不可用则回退 `susfs_*` 并在 `susfs_sel_write_access` 强制 `avd.seqno = 1`；关闭时 `sel_write_access` 将 `avd.seqno` 钳位至 `status_page->policyload`。
@@ -67,7 +71,7 @@ relations:
 
 ## 覆盖边界、盲区与过渡事实
 
-- **覆盖边界**：合入 `patches/00..07` 并执行 `align_crc_and_verify_kcfi.py` 后，全机 696 模块 3,281 符号零缺失零失配且 17/17 kCFI 全匹配（改走原生 ZRAM 分支则放弃 `smartswap_zram.ko`）。
-- **静态门禁盲区**：`audit_abi.py` 仅校验硬编码哨兵/漂移/硬件/原 SmartSwap 导出，未覆盖 `patches/03` 新增的 `reclaim_pages`/`mm_vmscan_kswapd_wake`、2 项 binder 空桩及 `patches/05`/`07` 运行期行为；`verify_kconfig.py` 未校验 `CONFIG_LOCALVERSION` 字符串值、SUSFS 子开关及部分诊断/调试开关，需结合产物 `.config` 核对。
-- **过渡事实**：`specs/meizu21pro-12.7.0.0A-abi-baseline.json` 仍基于 AOSP HEAD STG 生成且沿用 `"stub"` 措辞，未收录 6.1.25 差异符号与 17 项 kCFI 哈希（当前以 `patches/03..06` 与门禁脚本为准；基于 `2023-10` 重建基线后退役）。
+- **覆盖边界**：合入 `patches/00..09` 并通过 `align_crc_and_verify_kcfi.py` 后，全机 696 模块 3,281 符号在源码级零缺失零失配（`wait_spam_info` 原生对齐、0 次二进制 CRC 改写），20/20 kCFI 全匹配且 11/11 魅族 vendor hook 全量零空桩激活（改走原生 ZRAM 分支则放弃 `smartswap_zram.ko`）。
+- **静态门禁盲区**：`audit_abi.py` 仅校验硬编码哨兵/漂移/硬件/原 SmartSwap 导出，未覆盖 `patches/03` 新增的 `reclaim_pages`/`mm_vmscan_kswapd_wake`、11 项魅族私有 `__tracepoint_*` 导出 CRC 及 `patches/05`/`07`/`09` 运行期语义；`verify_kconfig.py` 未校验 `CONFIG_LOCALVERSION` 字符串值、SUSFS 子开关及部分诊断/调试开关，需结合产物 `kernel.config` 核对。
+- **过渡事实**：`specs/meizu21pro-12.7.0.0A-abi-baseline.json` 仍基于 AOSP HEAD STG 生成且在 `zram_options` 沿用 `"stub"` 措辞，未收录 6.1.25 差异符号与 20 项 kCFI 哈希（当前以 `patches/03..08` 与门禁脚本为准；基于 `2023-10` 重建基线后退役）。
 - 任一 Flyme OTA 须先按 `forensics/binary-forensics-pipeline.mdx` 重新审计，再更新本契约。
