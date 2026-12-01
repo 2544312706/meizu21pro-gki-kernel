@@ -85,7 +85,9 @@ jobs:
             "$GITHUB_WORKSPACE/repo/patches/04-meizu21pro-kmi-and-kcfi.patch" \
             "$GITHUB_WORKSPACE/repo/patches/05-susfs-hotpath-perf.patch" \
             "$GITHUB_WORKSPACE/repo/patches/06-meizu-uclamp-and-mm-hooks.patch" \
-            "$GITHUB_WORKSPACE/repo/patches/07-selinux-hide-access-seqno.patch"; do
+            "$GITHUB_WORKSPACE/repo/patches/07-selinux-hide-access-seqno.patch" \
+            "$GITHUB_WORKSPACE/repo/patches/08-meizu-binder-spam-hooks.patch" \
+            "$GITHUB_WORKSPACE/repo/patches/09-susfs-vfs-inline-fastpath.patch"; do
             echo "==> Applying $(basename "$p")"
             git apply --check "$p"
             git apply "$p"
@@ -119,7 +121,7 @@ jobs:
           test -f out/usr/include/linux/unistd.h
           make $MAKE_ARGS KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j"$(nproc)" Image modules
 
-      - name: Verify 17 kCFI hashes, align wait_spam_info CRC & enforce ABI gate
+      - name: Verify 20 kCFI hashes, align wait_spam_info CRC & enforce ABI gate
         working-directory: ${{ github.workspace }}/repo
         run: |
           python3 scripts/align_crc_and_verify_kcfi.py \

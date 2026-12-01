@@ -1,0 +1,99 @@
+From: KernelGKI <kernelgki@local>
+Subject: [PATCH 8/9] meizu21Pro: restore final 2 binder spam hooks and wait_spam_info (zero stubs)
+
+Upgrade the last 2 stubbed Meizu vendor hooks in include/trace/hooks/binder.h
+(android_vh_binder_alloc and android_vh_binder_ioctl) to exact stock 12.7.0.0A
+TP_PROTO signatures, move wait_spam_info from vendor_hooks.c placeholder to its
+exact function-pointer definition in drivers/android/binder.c, and wire both real
+call sites matching stock boot.img disassembly & vendor_boot/binder_info.ko kCFI:
+- android_vh_binder_alloc(struct binder_alloc *alloc, int pid) -> kCFI 0x65f310d0
+- android_vh_binder_ioctl(unsigned int cmd, int *flag)         -> kCFI 0xda47f60c
+- int (*wait_spam_info)(void __user *ubuf)                     -> kCFI 0x89fb613d
+
+Zero struct layout changes, zero new EXPORT_SYMBOL entries, and 0 remaining
+vendor hook stubs across all 11 Meizu private hooks.
+
+---
+diff --git a/include/trace/hooks/binder.h b/include/trace/hooks/binder.h
+--- a/include/trace/hooks/binder.h
++++ b/include/trace/hooks/binder.h
+@@ -15,6 +15,7 @@
+ struct task_struct;
+ struct binder_work;
+ struct binder_buffer;
++struct binder_alloc;
+ 
+ DECLARE_HOOK(android_vh_binder_transaction_init,
+ 	TP_PROTO(struct binder_transaction *t),
+@@ -118,13 +119,13 @@
+ 		struct binder_buffer *buffer),
+ 	TP_ARGS(proc, thread, buffer));
+ 
+-/* MZ21PRO_KMI_SHIM: Meizu 21 Pro vendor hooks */
++/* Meizu 21 Pro 12.7.0.0A binder oneway spam monitor vendor hooks */
+ DECLARE_HOOK(android_vh_binder_alloc,
+-	TP_PROTO(void *unused),
+-	TP_ARGS(unused));
++	TP_PROTO(struct binder_alloc *alloc, int pid),
++	TP_ARGS(alloc, pid));
+ DECLARE_HOOK(android_vh_binder_ioctl,
+-	TP_PROTO(void *unused),
+-	TP_ARGS(unused));
++	TP_PROTO(unsigned int cmd, int *flag),
++	TP_ARGS(cmd, flag));
+ 
+ #endif /* _TRACE_HOOK_BINDER_H */
+ /* This part must be outside protection */
+diff --git a/drivers/android/vendor_hooks.c b/drivers/android/vendor_hooks.c
+--- a/drivers/android/vendor_hooks.c
++++ b/drivers/android/vendor_hooks.c
+@@ -362,5 +362,3 @@
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_ra_tuning_max_page);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_tune_watermark_ratio);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_watermark_scale_factor);
+-unsigned long wait_spam_info;
+-EXPORT_SYMBOL(wait_spam_info);
+diff --git a/drivers/android/binder_alloc.c b/drivers/android/binder_alloc.c
+--- a/drivers/android/binder_alloc.c
++++ b/drivers/android/binder_alloc.c
+@@ -360,6 +360,7 @@
+ 			     "%d: pid %d spamming oneway? %zd buffers allocated for a total size of %zd\n",
+ 			      alloc->pid, pid, num_buffers, total_alloc_size);
+ 		if (!alloc->oneway_spam_detected) {
++			trace_android_vh_binder_alloc(alloc, pid);
+ 			alloc->oneway_spam_detected = true;
+ 			return true;
+ 		}
+diff --git a/drivers/android/binder.c b/drivers/android/binder.c
+--- a/drivers/android/binder.c
++++ b/drivers/android/binder.c
+@@ -5565,6 +5565,9 @@
+ 	return 0;
+ }
+ 
++int (*wait_spam_info)(void __user *ubuf);
++EXPORT_SYMBOL(wait_spam_info);
++
+ static long binder_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+ {
+ 	int ret;
+@@ -5590,6 +5593,19 @@
+ 		goto err;
+ 	}
+ 
++	{
++		int flag = 0;
++
++		trace_android_vh_binder_ioctl(cmd, &flag);
++		if (flag == 1 && wait_spam_info) {
++			ret = wait_spam_info(ubuf);
++			if (ret < 0)
++				goto err;
++			ret = 0;
++			goto err;
++		}
++	}
++
+ 	switch (cmd) {
+ 	case BINDER_WRITE_READ:
+ 		ret = binder_ioctl_write_read(filp, cmd, arg, thread);

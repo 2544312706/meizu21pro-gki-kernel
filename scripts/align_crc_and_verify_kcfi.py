@@ -1,8 +1,9 @@
-"""Align Meizu 21 Pro __kcrctab CRCs (wait_spam_info) and verify 17 critical kCFI type hashes.
+"""Align Meizu 21 Pro __kcrctab CRCs (wait_spam_info) and verify 20 critical kCFI type hashes.
 
 Verifies:
 - 8 function inline kCFI pre-4B hashes (6 core + 2 P0 uclamp get/set)
-- 9 P1 Meizu MM vendor hook __traceiter callback kCFI check immediates
+- 11 Meizu vendor hook __traceiter callback kCFI check immediates (9 MM + 2 binder)
+- 1 binder_ioctl -> wait_spam_info indirect-call kCFI check immediate
 
 Pure Python standard-library ELF64 + ARM64 Image tool (zero external binary dependencies).
 Run BEFORE SukiSU patch_linux so section offsets match vmlinux 1:1.
@@ -41,10 +42,18 @@ EXPECTED_TRACEITER_KCFI_HASHES: dict[str, int] = {
     "__traceiter_android_vh_tune_watermark_ratio": 0xD25B6965,             # mz_watermark_opt.ko
     "__traceiter_android_vh_watermark_scale_factor": 0xC2E31966,           # mz_watermark_opt.ko
     "__traceiter_android_vh_ra_tuning_max_page": 0x4F5F504F,               # mz_readahead_opt.ko
+    "__traceiter_android_vh_binder_alloc": 0x65F310D0,                     # binder_info.ko (wake_up_spam_info)
+    "__traceiter_android_vh_binder_ioctl": 0xDA47F60C,                     # binder_info.ko (android_vh_binder_ioctl_handler)
 }
 
-# Stock Meizu 21 Pro 12.7.0.0A symbols whose original private C type is absent from stock BTF
-# and therefore need exact __kcrctab CRC alignment (binder_info.ko reads 8 zero bytes).
+# Stock Meizu 21 Pro 12.7.0.0A kernel-to-module indirect-call kCFI checks
+# (checked inside the listed kernel function before calling a module-registered function pointer).
+EXPECTED_CALLSITE_KCFI_HASHES: dict[str, int] = {
+    "binder_ioctl": 0x89FB613D,  # calls wait_spam_info -> binder_info.ko binder_ioctl_wait_for_spam_info
+}
+
+# Stock Meizu 21 Pro 12.7.0.0A symbols requiring exact __kcrctab CRC match
+# (binder_info.ko imports wait_spam_info with stock CRC 0x337267f8).
 DEFAULT_CRC_OVERRIDES: dict[str, int] = {
     "wait_spam_info": 0x337267F8,
 }
@@ -83,7 +92,7 @@ def parse_elf64_sections(vmlinux: bytes) -> dict[str, dict]:
     return out
 
 
-def resolve_symtab_addrs(vmlinux: bytes, secs: dict[str, dict], targets: set[str]) -> dict[str, int]:
+def resolve_symtab_info(vmlinux: bytes, secs: dict[str, dict], targets: set[str]) -> dict[str, tuple[int, int]]:
     symtab = next((s for s in secs.values() if s["typ"] == SHT_SYMTAB), None)
     if not symtab:
         raise ValueError("vmlinux has no SHT_SYMTAB section")
@@ -95,10 +104,10 @@ def resolve_symtab_addrs(vmlinux: bytes, secs: dict[str, dict], targets: set[str
 
     entsize = symtab["entsize"] or 24
     count = symtab["size"] // entsize
-    addrs: dict[str, int] = {}
+    info: dict[str, tuple[int, int]] = {}
     base_off = symtab["offset"]
     for i in range(count):
-        st_name, _st_info, _st_other, st_shndx, st_value, _st_size = struct.unpack_from(
+        st_name, _st_info, _st_other, st_shndx, st_value, st_size = struct.unpack_from(
             "<IBBHQQ", vmlinux, base_off + i * entsize
         )
         if st_name == 0 or st_shndx == 0:
@@ -106,14 +115,15 @@ def resolve_symtab_addrs(vmlinux: bytes, secs: dict[str, dict], targets: set[str
         end = vmlinux.index(b"\x00", str_off + st_name)
         name = vmlinux[str_off + st_name : end].decode("utf-8", "replace")
         if name in targets:
-            addrs[name] = st_value
-    return addrs
+            info[name] = (st_value, st_size)
+    return info
 
 
-def extract_traceiter_kcfi_hash(image: bytes, off: int, max_insns: int = 80) -> int | None:
-    """Decode the 32-bit kCFI callback type hash loaded before `cmp w16, w17; b.eq; brk`."""
+def extract_kcfi_check_hashes(image: bytes, off: int, byte_len: int, stop_on_ret: bool = True) -> list[int]:
+    """Decode all 32-bit kCFI type hashes checked via `cmp w16, w17; b.eq +8; brk` in a range."""
     regs: dict[int, int] = {}
-    end = min(len(image), off + max_insns * 4)
+    found: list[int] = []
+    end = min(len(image), off + byte_len)
     for pos in range(off, end - 8, 4):
         (insn,) = struct.unpack_from("<I", image, pos)
         rd = insn & 0x1F
@@ -139,26 +149,31 @@ def extract_traceiter_kcfi_hash(image: bytes, off: int, max_insns: int = 80) -> 
             nxt1, nxt2 = struct.unpack_from("<II", image, pos + 4)
             if nxt1 == 0x54000040 and (nxt2 & 0xFFE0001F) == 0xD4200000:
                 if 17 in regs:
-                    return regs[17]
-        # Stop at function return (ret = 0xd65f03c0)
-        elif insn == 0xD65F03C0:
+                    found.append(regs[17])
+        # Stop at function return (ret = 0xd65f03c0) when scanning small traceiters
+        elif stop_on_ret and insn == 0xD65F03C0:
             break
-    return None
+    return found
 
 
 def verify_kcfi(image: bytes, vmlinux: bytes, secs: dict[str, dict]) -> int:
-    targets = set(EXPECTED_KCFI_HASHES) | set(EXPECTED_TRACEITER_KCFI_HASHES) | {"_text"}
-    addrs = resolve_symtab_addrs(vmlinux, secs, targets)
-    if "_text" not in addrs:
+    targets = (
+        set(EXPECTED_KCFI_HASHES)
+        | set(EXPECTED_TRACEITER_KCFI_HASHES)
+        | set(EXPECTED_CALLSITE_KCFI_HASHES)
+        | {"_text"}
+    )
+    info = resolve_symtab_info(vmlinux, secs, targets)
+    if "_text" not in info:
         print("KCFI GATE FAILED: cannot resolve _text from vmlinux", file=sys.stderr)
         return 1
-    text_base = addrs["_text"]
+    text_base = info["_text"][0]
     failures = []
     for sym, want in EXPECTED_KCFI_HASHES.items():
-        if sym not in addrs:
+        if sym not in info:
             failures.append(f"{sym}: symbol missing from vmlinux")
             continue
-        off = addrs[sym] - text_base
+        off = info[sym][0] - text_base
         if off < 4 or off + 4 > len(image):
             failures.append(f"{sym}: invalid Image offset {off:#x}")
             continue
@@ -169,14 +184,15 @@ def verify_kcfi(image: bytes, vmlinux: bytes, secs: dict[str, dict]) -> int:
             failures.append(f"{sym}: got {got:#010x}, want {want:#010x}")
 
     for sym, want in EXPECTED_TRACEITER_KCFI_HASHES.items():
-        if sym not in addrs:
+        if sym not in info:
             failures.append(f"{sym}: symbol missing from vmlinux")
             continue
-        off = addrs[sym] - text_base
+        off = info[sym][0] - text_base
         if off < 0 or off + 16 > len(image):
             failures.append(f"{sym}: invalid Image offset {off:#x}")
             continue
-        got = extract_traceiter_kcfi_hash(image, off)
+        got_list = extract_kcfi_check_hashes(image, off, 320, stop_on_ret=True)
+        got = got_list[0] if got_list else None
         if got is None:
             failures.append(f"{sym}: could not decode kCFI check immediate at {off:#x}")
             print(f"  kCFI-cb {sym:54s} @ {off:#010x}: DECODE_FAILED")
@@ -186,7 +202,25 @@ def verify_kcfi(image: bytes, vmlinux: bytes, secs: dict[str, dict]) -> int:
         if got != want:
             failures.append(f"{sym}: got {got:#010x}, want {want:#010x}")
 
-    total = len(EXPECTED_KCFI_HASHES) + len(EXPECTED_TRACEITER_KCFI_HASHES)
+    for sym, want in EXPECTED_CALLSITE_KCFI_HASHES.items():
+        if sym not in info:
+            failures.append(f"{sym}: symbol missing from vmlinux")
+            continue
+        addr, size = info[sym]
+        off = addr - text_base
+        scan_len = size if size > 0 else 0x2000
+        if off < 0 or off + 16 > len(image):
+            failures.append(f"{sym}: invalid Image offset {off:#x}")
+            continue
+        got_list = extract_kcfi_check_hashes(image, off, scan_len, stop_on_ret=False)
+        ok = want in got_list
+        status = "MATCH" if ok else "MISMATCH"
+        found_str = ", ".join(f"{h:#010x}" for h in dict.fromkeys(got_list)) or "NONE"
+        print(f"  kCFI-call {sym:52s} @ {off:#010x}: found=[{found_str}] want={want:#010x} -> {status}")
+        if not ok:
+            failures.append(f"{sym}: want {want:#010x} not in [{found_str}]")
+
+    total = len(EXPECTED_KCFI_HASHES) + len(EXPECTED_TRACEITER_KCFI_HASHES) + len(EXPECTED_CALLSITE_KCFI_HASHES)
     if failures:
         print(f"KCFI GATE FAILED ({len(failures)} mismatches out of {total}):", file=sys.stderr)
         for f in failures:
@@ -194,7 +228,8 @@ def verify_kcfi(image: bytes, vmlinux: bytes, secs: dict[str, dict]) -> int:
         return 1
     print(
         f"KCFI GATE PASSED ({total}/{total} hashes matched: "
-        f"{len(EXPECTED_KCFI_HASHES)} inline + {len(EXPECTED_TRACEITER_KCFI_HASHES)} traceiter callbacks)"
+        f"{len(EXPECTED_KCFI_HASHES)} inline + {len(EXPECTED_TRACEITER_KCFI_HASHES)} traceiter callbacks "
+        f"+ {len(EXPECTED_CALLSITE_KCFI_HASHES)} callsite checks)"
     )
     return 0
 
@@ -308,7 +343,7 @@ def main() -> None:
     ap.add_argument("--symvers", type=Path, help="Module.symvers for __kcrctab alignment sanity check")
     ap.add_argument("--symvers-out", type=Path, help="Optional output path for aligned Module.symvers")
     ap.add_argument("--patch-crc", action="store_true", help="Apply Meizu 21 Pro __kcrctab CRC overrides in-place")
-    ap.add_argument("--verify-kcfi", action="store_true", help="Verify all 17 critical kCFI hashes (8 inline + 9 traceiter callbacks)")
+    ap.add_argument("--verify-kcfi", action="store_true", help="Verify all 20 critical kCFI hashes (8 inline + 11 traceiter callbacks + 1 callsite)")
     args = ap.parse_args()
 
     vmlinux = args.vmlinux.read_bytes()
