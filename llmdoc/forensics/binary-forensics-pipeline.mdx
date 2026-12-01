@@ -1,5 +1,5 @@
 ---
-description: "零依赖纯 Python 固件取证与 KMI 回归审计流水线：erofs_reader / inspect_firmware / audit_abi / diff_btf 职责边界（inspect_firmware 不解析 vendor_boot.img）、BIG_PCLUSTER 硬失败与 IKCONFIG 静默缺失、vendor_boot 硬编码偏移、三分区 .ko 级联按文件名聚合、diff_btf 仅比同名 struct 的盲区，以及 Flyme OTA 回归时 --export-baseline 模板与 SMARTSWAP_EXPORTS / CORE_KMI_SENTINELS 硬编码常量陷阱。"
+description: "纯 Python 标准库固件取证与 KMI 回归流水线：4 支脚本职责边界（inspect_firmware 不解析 vendor_boot）、EROFS/IKCONFIG/vendor_boot/BTF 静默失败与盲区，以及 OTA 回归中 --export-baseline 与硬编码门禁常量陷阱。"
 kind: architecture
 code:
   paths:
@@ -16,26 +16,24 @@ relations:
 
 ## 设计决策与职责边界
 
-工具链刻意**只用 Python 标准库**，不依赖 `dump.erofs`、`readelf`、`pahole`、`unpack_bootimg` 等外部工具，使 Windows/Linux 任意开发机都能直接从解包镜像复现 ABI 结论。新增能力应延续这一约束。
+工具链刻意**仅用 Python 标准库**（零 `dump.erofs`/`readelf`/`pahole`/`unpack_bootimg` 依赖），确保任意 Windows/Linux 宿主机可直接从解包镜像复现 ABI 结论；新增脚本须延续此约束。
 
-- `scripts/erofs_reader.py`：底层只读解码库（EROFS、LZ4 legacy、cpio），被另外两支脚本复用。
-- `scripts/inspect_firmware.py`：OTA 元数据、`boot` / `init_boot` 镜像头、`IKCONFIG` 与 AVB/vbmeta 取证。**不解析 `vendor_boot.img`**。
-- `scripts/audit_abi.py`：三分区 `.ko` 提取（含 `vendor_boot`）、跨分区符号解析与级联失败传播、基线导出与自编译 `Module.symvers` 门禁。
-- `scripts/diff_btf.py`：独立根因定位器，从 `boot.img` 内嵌 BTF 与 AOSP `.stg` 做结构体比对，把 CRC 偏移追溯到具体字段。
+- `scripts/erofs_reader.py`：EROFS、LZ4 legacy、cpio 只读解码库。
+- `scripts/inspect_firmware.py`：OTA 元数据、`boot`/`init_boot` 头、`IKCONFIG` 与 AVB/vbmeta 取证；**不解析 `vendor_boot.img`**。
+- `scripts/audit_abi.py`：三分区 `.ko` 提取（含 `vendor_boot`）、跨分区级联传播、基线导出与 `Module.symvers` 门禁。
+- `scripts/diff_btf.py`：对比 `boot.img` 内嵌 BTF 与 AOSP `.stg`，将结构体 CRC 偏移定位到字段。
 
 ## 非显而易见的失败语义
 
-复用于新固件或修改解析器前须知：
-
-- **EROFS**：仅支持 Android 常见的 4KB LZ4 布局；遇 `BIG_PCLUSTER` 直接 `NotImplementedError`；遍历时**静默跳过符号链接**等非普通节点。
-- **IKCONFIG**：在未压缩内核字节中线性查找；若固件关闭内嵌配置或内核外层再压缩，配置输出**静默缺失**而非报错。
-- **`vendor_boot` 固定偏移**：`audit_abi.py`（`load_device_modules`）按硬编码头偏移定位 vendor ramdisk，`vendor_boot` 头版本布局变化时会静默解析错位。
-- **级联按文件名聚合**：`run_audit` 先用三分区全部 `.ko` 导出构建提供者表，只把 `vmlinux` 符号计入 CRC 对比；随后不动点传播**按剥离分区前缀的文件名聚合**，`vendor_boot` 与 `vendor_dlkm` 中的同名模块共享失败状态并只计一次。
-- **BTF diff 盲区**：要求内核载荷未压缩，否则 `ValueError`；`diff_btf.py` 只比 BTF 与 STG 中**同名 `struct`**，忽略 enum 名与 `int`/`s32` 差异，且不 diff 枚举取值与函数原型——这两类变更不会被报告。
+- **EROFS**：仅支持 4KB LZ4 布局；遇 `BIG_PCLUSTER` 抛 `NotImplementedError`，遍历时**静默跳过符号链接**等非普通节点。
+- **IKCONFIG**：线性扫描未压缩内核字节；固件关闭内嵌配置或内核二次压缩时**静默缺失**而非报错。
+- **`vendor_boot` 硬编码偏移**：`audit_abi.py` (`load_device_modules`) 按固定头偏移定位 ramdisk，头版本布局变更时会静默错位。
+- **级联按文件名聚合**：`run_audit` 先汇总三分区 `.ko` 导出，仅对 `vmlinux` 符号比 CRC，不动点传播**按剥离分区前缀的文件名聚合**——`vendor_boot` 与 `vendor_dlkm` 同名模块共享失败状态且只计一次。
+- **BTF diff 盲区**：要求未压缩内核（否则 `ValueError`）；仅比对同名 `struct`，忽略 enum 名与 `int`/`s32` 差异，且**不检查枚举取值与函数原型变更**。
 
 ## Flyme OTA 回归与硬编码陷阱
 
-新 OTA 按固定顺序取证：`inspect_firmware.py` 查内核版本 / `IKCONFIG` / AVB 漂移 → `audit_abi.py --stg` 量化 CRC 偏移、缺失符号与级联影响 → `diff_btf.py --stg` 定位结构体根因，再决定是否更新 `gki-compat/abi-compatibility.mdx`。
+新 OTA 须按序执行：`inspect_firmware.py` 查内核版本/`IKCONFIG`/AVB 漂移 → `audit_abi.py --stg` 量化符号偏移与级联影响 → `diff_btf.py --stg` 定位结构体根因，再决定更新 `gki-compat/abi-compatibility.mdx`。
 
-- **`--export-baseline` 是半硬编码模板**：统计与偏移/缺失符号是动态的，但设备元数据、硬件关键集合、根因结论与 Kconfig 不变量**硬编码为 `12.7.0.0A`**。新 OTA 上盲目导出并提交会生成新数据与旧根因混杂的错误基线；必须先人工研判根因并改模板。
-- **门禁常量不随基线联动**：`audit_abi.py` 顶层 `CORE_KMI_SENTINELS` 与 `SMARTSWAP_EXPORTS` 是硬编码的旧固件 CRC，**不从 `--baseline` 读取**。更新基线时必须同步修改这两组常量，否则 `--verify-symvers` 仍按旧固件比对。
+- **`--export-baseline` 半硬编码模板**：统计动态生成，但设备元数据、硬件关键集、根因与 Kconfig 不变量**硬编码为 `12.7.0.0A`**；新 OTA 盲导会产生新旧混杂的错误基线，须先研判并改模板。
+- **门禁常量不随 `--baseline` 联动**：`audit_abi.py` 顶层 `CORE_KMI_SENTINELS` 与 `SMARTSWAP_EXPORTS` 硬编码旧固件 CRC，更新基线必须同步改这两组常量，否则 `--verify-symvers` 仍按旧固件校验。
