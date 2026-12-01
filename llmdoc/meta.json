@@ -6,22 +6,22 @@
   },
   "documents": {
     "forensics/binary-forensics-pipeline.mdx": {
-      "validatedRevision": "1f3e9d01d0800c6f041b6779382a95d1ec46819e",
-      "verifiedAt": "2026-12-01T01:56:38.229Z"
+      "validatedRevision": "e9e2063e84bc4d1e7e966c1ede6174053d2292ce",
+      "verifiedAt": "2026-12-01T06:01:53.682Z"
     },
     "gki-compat/abi-compatibility.mdx": {
-      "validatedRevision": "1f3e9d01d0800c6f041b6779382a95d1ec46819e",
-      "verifiedAt": "2026-12-01T01:56:38.229Z"
+      "validatedRevision": "e9e2063e84bc4d1e7e966c1ede6174053d2292ce",
+      "verifiedAt": "2026-12-01T06:01:53.682Z"
     },
     "gki-compat/build-and-flash.mdx": {
-      "validatedRevision": "1f3e9d01d0800c6f041b6779382a95d1ec46819e",
-      "verifiedAt": "2026-12-01T01:56:38.229Z"
+      "validatedRevision": "e9e2063e84bc4d1e7e966c1ede6174053d2292ce",
+      "verifiedAt": "2026-12-01T06:01:53.682Z"
     }
   },
   "convergence": {
-    "capturedAt": "2026-11-29T04:58:28Z",
-    "source": "init",
+    "capturedAt": "2026-12-01T06:01:53.682Z",
+    "source": "prune",
     "documentCount": 3,
-    "totalEstimatedTokens": 2984
+    "totalEstimatedTokens": 2722
   }
 }
