@@ -1,0 +1,6 @@
+id=mz21pro_haptic_f0_fix
+name=Meizu 21 Pro Haptic F0 Fix
+version=v1.0
+versionCode=1
+author=KernelGKI
+description=Restore factory calibrated LRA F0 from private partition after haptic_aac load_chip_config overwrites it with 130 Hz default.

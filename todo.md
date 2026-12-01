@@ -15,7 +15,7 @@
 - **实现计划**：
   - [x] 从原厂 `output/boot.img` 反汇编 `sysctl_sched_uclamp_get` 与 `sysctl_sched_uclamp_set` 的精确实现与函数签名（含 kCFI 类型哈希核验：`0x8d4c5b69` / `0x06da45e1`）。
   - [x] 在 `kernel/sched/core.c` 中复刻并保持全局可见（`patches/06-meizu-uclamp-and-mm-hooks.patch`，非 `static`，`kallsyms` / `mzprobe_lookup_function` 可查找到且 kCFI 哈希与 `mz_thermal_boost.ko` / `mz_thermal_log.ko` 间接调用一致）。
-  - [x] 验证零 KMI CRC 漂移（696 模块 3,281/3,281 符号 100% 匹配）、17/17 kCFI 匹配（含新增 2 项 uclamp 间调 kCFI）；待刷机后真机确认 `mz_thermal_boost` 日志生效。
+  - [x] 验证零 KMI CRC 漂移（696 模块 3,281/3,281 符号 100% 匹配）、17/17 kCFI 匹配（含新增 2 项 uclamp 间调 kCFI）；真机刷入 `v1.2` 已确认 `g_sched_uclamp_set/get is NULL!` 报错彻底消失、`mz_thermal_log` 四簇正常记录、`mz_thermal_boost` 正常进入 uclamp 路径。
 
 ---
 
@@ -32,15 +32,15 @@
 - **实现计划**：
   - [x] 反汇编原厂 `output/boot.img` 与 5 个 `.ko` 模块，还原全部 9 个 hook 的真实 `TP_PROTO` 参数列表、调用位置与回调 kCFI 签名（`patches/06-meizu-uclamp-and-mm-hooks.patch`，9/9 `__traceiter_*` 回调 kCFI 哈希 100% 精确匹配）。
   - [x] 核对零 `struct` 布局改动，已通过 696 模块 `Module.symvers` 3,281/3,281 全量符号零漂移校验。
-  - [ ] 真机刷入 `v1.2` 后验证 `/proc/mz_memory/*` 统计计数（如 `vip_alloc_harder_promote_count`、`mm_protect` 等）实际递增且无 `Oops` / `CFI failure`。
+  - [x] 真机刷入 `v1.2` 已验证全部魅族 MM 模块（`mz_mm_vip` / `mz_mm_protect` / `mz_compaction_opt` / `mz_watermark_opt` / `mz_readahead_opt` 等）加载正常、`/proc/mz_memory/*` 正常活跃，且 0 `Oops` / 0 `CFI failure` / 0 `Unknown symbol`。
 
 ---
 
 ## 已完成
 
-- [x] **v1.2（WSL2 本地构建完成，待真机刷入验证）**：
+- [x] **v1.2（真机实测通过 & Release 发布）**：
   - `patches/06-meizu-uclamp-and-mm-hooks.patch`：还原 P0 (`sysctl_sched_uclamp_get/set`) 与 P1（全部 9 个魅族 MM 调优 vendor hook 真实插桩）。
-  - `patches/07-selinux-hide-access-seqno.patch`：修复春秋检测 `SELinux access seqno` 异常（`selinux_hide` 委托至 SukiSU-Nova 纯净 `backup_sepolicy` 路径并强制对齐 `avd.seqno` 与 `status->policyload`）。
-  - 原厂 Kbuild 身份环境变量对齐（`build-user@build-host`、`#1 SMP PREEMPT Mon Oct 26 18:22:00 UTC 2026`），修复 `Tampered kernel` 构建特征泄露。
-  - `scripts/align_crc_and_verify_kcfi.py` 扩展至 17/17 kCFI 门禁（8 内联 + 9 traceiter 回调），全部硬门禁一次通过。
+  - `patches/07-selinux-hide-access-seqno.patch`：修复春秋检测 `SELinux access seqno` 异常（`selinux_hide` 委托至 SukiSU-Nova 纯净 `backup_sepolicy` 路径并强制对齐 `avd.seqno` 与 `status->policyload`），真机复测春秋检测通过。
+  - 原厂 Kbuild 身份环境变量对齐（`build-user@build-host`、`#1 SMP PREEMPT Mon Oct 26 18:22:00 UTC 2026`），修复 `Tampered kernel` 构建特征泄露，真机复测春秋检测通过。
+  - `scripts/align_crc_and_verify_kcfi.py` 扩展至 17/17 kCFI 门禁（8 内联 + 9 traceiter 回调），全部硬门禁与真机验收通过。
 - [x] **v1.1（`patches/05-susfs-hotpath-perf.patch`）**：修复 SUSFS 自身 3 处热路径开销（`fs/readdir.c` 遍历目录前置 `susfs_is_current_app_uid()` 短路、`fs/proc/task_mmu.c` 补齐 `susfs_is_inode_sus_kstat()` 位检测、`fs/susfs.c` 默认静默内核日志并保留动态开关），已完成真机实测与 Release 发布。
