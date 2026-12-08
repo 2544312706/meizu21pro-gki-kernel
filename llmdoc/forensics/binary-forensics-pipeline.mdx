@@ -36,4 +36,4 @@ relations:
 新 OTA 须按序执行：`inspect_firmware.py` 查内核版本/`IKCONFIG`/AVB 漂移 → `audit_abi.py --stg` 量化符号偏移与级联影响 → `diff_btf.py --stg` 定位结构体根因，再决定更新 `gki-compat/abi-compatibility.mdx`。
 
 - **`--export-baseline` 半硬编码模板**：统计动态生成，但设备元数据、硬件关键集、根因与 Kconfig 不变量**硬编码为 `12.7.0.0A`**；新 OTA 盲导会产生新旧混杂的错误基线，须先研判并改模板。
-- **门禁常量不随 `--baseline` 联动**：`audit_abi.py` 顶层 `CORE_KMI_SENTINELS` 与 `SMARTSWAP_EXPORTS` 硬编码旧固件 CRC，更新基线必须同步改这两组常量，否则 `--verify-symvers` 仍按旧固件校验。
+- **门禁常量不随 `--baseline` 联动**：`audit_abi.py` 顶层硬编码三组门禁常量——`CORE_KMI_SENTINELS` 与 `SMARTSWAP_EXPORTS`（旧固件精确 CRC）及 `STOCK_EXTRA_VMSCAN_EXPORTS`（`--require-smartswap` 存在性校验符号名），更新基线必须同步维护这三组常量，否则 `--verify-symvers` 仍按旧固件契约校验。
