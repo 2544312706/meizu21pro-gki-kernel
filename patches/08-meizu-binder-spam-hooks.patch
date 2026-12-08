@@ -72,7 +72,7 @@ diff --git a/drivers/android/binder.c b/drivers/android/binder.c
  }
  
 +int (*wait_spam_info)(void __user *ubuf);
-+EXPORT_SYMBOL(wait_spam_info);
++EXPORT_SYMBOL_GPL(wait_spam_info);
 +
  static long binder_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
  {

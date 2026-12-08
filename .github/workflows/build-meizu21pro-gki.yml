@@ -121,7 +121,7 @@ jobs:
           test -f out/usr/include/linux/unistd.h
           make $MAKE_ARGS KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j"$(nproc)" Image modules
 
-      - name: Verify 20 kCFI hashes, align wait_spam_info CRC & enforce ABI gate
+      - name: Verify 30 kCFI hashes, align wait_spam_info CRC & enforce ABI gate
         working-directory: ${{ github.workspace }}/repo
         run: |
           python3 scripts/align_crc_and_verify_kcfi.py \

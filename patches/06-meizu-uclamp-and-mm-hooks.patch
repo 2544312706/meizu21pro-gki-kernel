@@ -11,7 +11,8 @@ Subject: [PATCH 6/7] meizu21Pro: restore uclamp get/set and activate 9 MM vendor
    - mz_mm_vip.ko: android_vh_mm_vip_alloc_harder, android_vh_mm_vip_alloc_harder_stat,
      android_vh_mm_vip_kvmalloc
    - mz_mm_protect.ko: android_vh_memcg_filepages_protect,
-     android_vh_memcg_protect_lru_gen_add_folio
+     android_vh_memcg_protect_lru_gen_add_folio,
+     android_vh_shrink_node_memcgs (MGLRU shrink_one call site)
    - mz_compaction_opt.ko: android_vh_extfrag_for_order
    - mz_watermark_opt.ko: android_vh_watermark_scale_factor,
      android_vh_tune_watermark_ratio
@@ -26,9 +27,9 @@ Zero struct layout changes and zero new EXPORT_SYMBOL entries (strict KMI preser
  mm/page_alloc.c           | 22 +++++++++++++++++++--
  mm/readahead.c            |  2 ++
  mm/util.c                 |  2 ++
- mm/vmscan.c               | 18 +++++++++++++++++
+ mm/vmscan.c               | 23 +++++++++++++++++++++++
  mm/vmstat.c               |  2 ++
- 8 files changed, 114 insertions(+), 18 deletions(-)
+ 8 files changed, 119 insertions(+), 18 deletions(-)
 
 diff --git a/include/linux/mm_inline.h b/include/linux/mm_inline.h
 index a6662c5f9..58ab84e21 100644
@@ -274,7 +275,7 @@ index 81878f72e..998877665 100644
  
  struct scan_control {
  	/* How many pages shrink_list() should reclaim */
-@@ -4828,11 +4829,18 @@
+@@ -4837,11 +4838,18 @@
  /******************************************************************************
   *                          the eviction
   ******************************************************************************/
@@ -293,7 +294,7 @@ index 81878f72e..998877665 100644
  	int gen = folio_lru_gen(folio);
  	int type = folio_is_file_lru(folio);
  	int zone = folio_zonenum(folio);
-@@ -4895,6 +4904,13 @@ static bool sort_folio(struct lruvec *lruvec, struct folio *folio, struct scan_c
+@@ -4904,6 +4913,13 @@ static bool sort_folio(struct lruvec *lruvec, struct folio *folio, struct scan_c
  		return true;
  	}
  
@@ -306,6 +307,19 @@ index 81878f72e..998877665 100644
 +
  	return false;
  }
+ 
+@@ -5379,6 +5395,11 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
+ 	int seg = lru_gen_memcg_seg(lruvec);
+ 	struct mem_cgroup *memcg = lruvec_memcg(lruvec);
+ 	struct pglist_data *pgdat = lruvec_pgdat(lruvec);
++	bool skip = false;
++
++	trace_android_vh_shrink_node_memcgs(memcg, &skip);
++	if (skip)
++		return MEMCG_LRU_YOUNG;
+ 
+ 	/* see the comment on MEMCG_NR_GENS */
+ 	if (!lruvec_is_sizable(lruvec, sc))
  
 diff --git a/mm/vmstat.c b/mm/vmstat.c
 index 334455667..778899aab 100644

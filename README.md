@@ -41,13 +41,13 @@
 - `patches/`：在纯净 AOSP `deprecated/android14-6.1-2023-10` 上 100% 零冲突验证的 10 份补丁（**彻底零空桩**）：
   - `00-susfs-gki-android14-6.1.25.patch`：SUSFS `v2.4.0` 面向 `6.1.25` 的完整移植补丁（仅修改 `.c`/`Makefile`，保持零 `include/` 改动以避免 KMI 污染）。
   - `01-meizu-filename-refcnt-abi.patch`：复现原厂 `struct filename.refcnt`（`int` → `atomic_t`，无 `__GENKSYMS__` 保护），还原 86 个漂移 CRC。
-  - `02-meizu-qcom-hw-exports.patch`：补齐 `scsi_execute_cmd_len`（UFS）与 `pm_system_irq_wakeup`（Wi-Fi / Glink）。
-  - `03-meizu-smartswap-zram.patch`：按原厂 ARM64 反汇编还原 `mem_cgroup_id_put2`、`android_vh_smartzram_tune_swappiness` 与相关内存回收接口（保留原厂 SmartSwap）。
+  - `02-meizu-qcom-hw-exports.patch`：补齐 `scsi_execute_cmd_len`（UFS，`EXPORT_SYMBOL` 对齐原厂）与 `pm_system_irq_wakeup`（Wi-Fi / Glink）。
+  - `03-meizu-smartswap-zram.patch`：按原厂 ARM64 反汇编还原 `mem_cgroup_id_put2`、`android_vh_smartzram_tune_swappiness`、`reclaim_pages`、`mm_vmscan_kswapd_wake` 与 `shrink_{inactive,active}_list`/`shrink_list` 导出，并将 `android_vh_tune_scan_type` 对齐原厂 `TP_PROTO(char *scan_type)`（修复 `smartswap_zram.ko` `tune_scan_type_hook` kCFI `0xa57a1738` 与原厂 CRC `0x842cf72c` 失配隐患）。
   - `04-meizu21pro-kmi-and-kcfi.patch`：声明导出 11 个魅族私有 vendor hook，并解除 `shrink_slab` / `mem_cgroup_id_remove` 的 `static` 限制以生成原厂匹配的 kCFI 内联哈希。
   - `05-susfs-hotpath-perf.patch`：SUSFS 热路径性能与功耗优化（`fs/readdir.c` 前置 `susfs_is_current_app_uid()` 短路；`fs/susfs.c` 开机默认静默日志并保留 `ksu_susfs enable_log 1/0` 动态切换）。
-  - `06-meizu-uclamp-and-mm-hooks.patch`：在 `kernel/sched/core.c` 还原 `sysctl_sched_uclamp_get` / `sysctl_sched_uclamp_set`，并将 `04` 中 9 个魅族内存调优 vendor hook 由空桩升级为完整真实签名与热路径插桩（`mz_mm_vip`、`mz_mm_protect`、`mz_compaction_opt`、`mz_watermark_opt`、`mz_readahead_opt`）。
+  - `06-meizu-uclamp-and-mm-hooks.patch`：在 `kernel/sched/core.c` 还原 `sysctl_sched_uclamp_get` / `sysctl_sched_uclamp_set`，将 `04` 中 9 个魅族内存调优 vendor hook 由空桩升级为完整真实签名与热路径插桩（`mz_mm_vip`、`mz_mm_protect`、`mz_compaction_opt`、`mz_watermark_opt`、`mz_readahead_opt`），并在 `mm/vmscan.c` 的 MGLRU `shrink_one()` 补齐原厂 `trace_android_vh_shrink_node_memcgs` 调用点以激活 `mz_mm_protect.ko` 全页保护回调 `mm_protect_allpages`。
   - `07-selinux-hide-access-seqno.patch`：修复春秋检测 `SELinux access seqno` 异常，当 `selinux_hide` 启用时将非 root 应用对 `/sys/fs/selinux/access` 的查询委托至 SukiSU-Nova 纯净 `backup_sepolicy` 路径并强制对齐 `avd.seqno` 与 `status->policyload`。
-  - `08-meizu-binder-spam-hooks.patch`：将 `04` 遗留的最后 2 个 Binder vendor hook（`android_vh_binder_alloc`、`android_vh_binder_ioctl`）升级为精确原厂签名与调用点，并在 `drivers/android/binder.c` 还原真实函数指针 `int (*wait_spam_info)(void __user *ubuf)`（源码级原生命中原厂 CRC `0x337267f8`，无需二进制 CRC 改写；全机 11/11 魅族私有 hook 彻底零空桩）。
+  - `08-meizu-binder-spam-hooks.patch`：将 `04` 遗留的最后 2 个 Binder vendor hook（`android_vh_binder_alloc`、`android_vh_binder_ioctl`）升级为精确原厂签名与调用点，并在 `drivers/android/binder.c` 还原真实函数指针 `int (*wait_spam_info)(void __user *ubuf)`（`EXPORT_SYMBOL_GPL` 对齐原厂，源码级原生命中原厂 CRC `0x337267f8`，无需二进制 CRC 改写；全机 11/11 魅族私有 hook 彻底零空桩）。
   - `09-susfs-vfs-inline-fastpath.patch`：针对 `CONFIG_LTO_NONE=y` 无法跨文件内联的问题，在 `fs/namei.c`（7 处路径查找热路径）、`fs/stat.c`、`fs/proc/task_mmu.c` 与 `fs/proc/fd.c` 增加文件内 `static inline` O(1) 位检测前置短路（单条 `tbz` 指令跳过跨 TU 调用、PAC 开销、UID 取模与 `super_block` 解引用，保持零 `include/` 改动）。
 - `modules/mz21pro_haptic_f0_fix/`：个人可选零挂载 KSU 模块，用于在原厂 `haptic_aac.ko` 延迟加载通用固件覆写 130 Hz 后自动恢复本机 `private` 分区的出厂 LRA F0 校准值（仅收录于仓库自用，不随 Release 分发）。
 - `modules/A-FLYme_Battery_Status/`：个人自用修复版 KSU 模块（基于 `AieXile` 的 `A-FLYme电池健康度`），修复 `meizu21Pro` 大小写不匹配导致售后健康度显示 `N/A`、修正 `BA481` 容量基准对齐原厂 `mz_chg_interface.ko` 官方 SOH 口径，并修复 SukiSU/KSU 下 `busybox crond` 整点定时刷新（仅收录于仓库自用，不随 Release 分发）。
@@ -59,7 +59,7 @@
   - `audit_abi.py`：全量审计 `vendor_boot` / `vendor_dlkm` / `system_dlkm` 符号或校验 `Module.symvers`（支持 `--require-smartswap`）。
   - `diff_btf.py`：从 `boot.img` 内嵌 BTF 比对 AOSP STG 结构体。
   - `verify_kconfig.py`：编译前强制校验 `.config` 的 **36 项**不变量（含 `LOCALVERSION`、`DAMON=n`、`BLK_CGROUP_IOPRIO=n` 等）。
-  - `align_crc_and_verify_kcfi.py`：校验 **20 项** kCFI 哈希（8 内联 + 11 `__traceiter_*` 回调 + 1 `binder_ioctl -> wait_spam_info` 间调校验），并自检 `__kcrctab` 14,689 项 CRC 与 `wait_spam_info` (`0x337267f8`)。
+  - `align_crc_and_verify_kcfi.py`：校验 **30 项** kCFI 哈希（15 项核心/uclamp/动态查找函数前导哈希 + 14 项魅族/SmartSwap `__traceiter_*` 回调哈希 + 1 项 `binder_ioctl -> wait_spam_info` 间调校验），并自检 `__kcrctab` 全表 CRC 与 `wait_spam_info` (`0x337267f8`)。
   - `repack_boot_v4.py`：纯 Python 重打包原厂 `boot.img`（Header v4）；`--with-unsigned-avb` 自动保留原厂 `AVB0` `rollback_index` 与全部 `AvbPropertyDescriptor` 并重算 SHA-256 Hash Descriptor。
 - `llmdoc/`：由 `@tokenroll/llmdoc` V3 管理的持久化架构、ABI/kCFI/AVB0 契约与编译刷机指南知识库。
 
@@ -126,6 +126,7 @@ fastboot reboot
 
 - 本项目借鉴并感谢以下开源社区项目与研究思路：
   - [FengFaQ/MEIZU21GKI](https://github.com/FengFaQ/MEIZU21GKI)（SM8650 魅族 `shrink_slab` / `mem_cgroup_id_remove` kCFI 内联哈希、私有 vendor hook、`wait_spam_info` CRC 对齐与 Kconfig 对齐参考）
+  - [h1k4r/m2481-kernel](https://github.com/h1k4r/m2481-kernel)（Meizu 21 Pro `m2481` 6.1.25 社区基线交叉核验参考：`android_vh_tune_scan_type` `char *` 签名、`shrink_one()` MGLRU `android_vh_shrink_node_memcgs` 调用点、3 项 `vmscan` 导出及动态查找函数 kCFI 覆盖）
   - [SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Ultra) & [SukiSU_patch](https://github.com/SukiSU-Nova/SukiSU_patch)（Builtin KernelSU 与 KPM `kptools-linux` / `kpimg` ABI v2）
   - [susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu)（SUSFS v2.4.0）
   - [bmax121/KernelPatch](https://github.com/bmax121/KernelPatch)（KPM 内核模块框架）

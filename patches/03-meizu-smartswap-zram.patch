@@ -1,5 +1,7 @@
 # Meizu 21 Pro SmartSwap ZRAM support (exact disassembly reproduction of stock boot.img)
-# Exports mem_cgroup_id_put2 and android_vh_smartzram_tune_swappiness for smartswap_zram.ko.
+# Exports mem_cgroup_id_put2, android_vh_smartzram_tune_swappiness, reclaim_pages,
+# mm_vmscan_kswapd_wake, shrink_{inactive,active}_list/shrink_list, and aligns
+# android_vh_tune_scan_type to stock TP_PROTO(char *scan_type) (kCFI 0xa57a1738).
 
 --- a/include/linux/memcontrol.h
 +++ b/include/linux/memcontrol.h
@@ -28,16 +30,24 @@
   * @id: the memcg id to look up
 --- a/include/trace/hooks/vmscan.h
 +++ b/include/trace/hooks/vmscan.h
-@@ -44,6 +44,9 @@
- 	TP_PROTO(enum scan_balance *scan_type),
+@@ -39,13 +39,15 @@
+ DECLARE_HOOK(android_vh_check_folio_look_around_ref,
+ 	TP_PROTO(struct folio *folio, int *skip),
+ 	TP_ARGS(folio, skip));
+-enum scan_balance;
+ DECLARE_HOOK(android_vh_tune_scan_type,
+-	TP_PROTO(enum scan_balance *scan_type),
++	TP_PROTO(char *scan_type),
  	TP_ARGS(scan_type));
  DECLARE_HOOK(android_vh_tune_swappiness,
-+	TP_PROTO(int *swappiness),
-+	TP_ARGS(swappiness));
-+DECLARE_HOOK(android_vh_smartzram_tune_swappiness,
  	TP_PROTO(int *swappiness),
  	TP_ARGS(swappiness));
++DECLARE_HOOK(android_vh_smartzram_tune_swappiness,
++	TP_PROTO(int *swappiness),
++	TP_ARGS(swappiness));
  DECLARE_HOOK(android_vh_scan_abort_check_wmarks,
+ 	TP_PROTO(bool *check_wmarks),
+ 	TP_ARGS(check_wmarks));
 --- a/drivers/android/vendor_hooks.c
 +++ b/drivers/android/vendor_hooks.c
 @@ -327,7 +327,8 @@
@@ -51,7 +61,32 @@
  EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_freeze_whether_wake);
 --- a/mm/vmscan.c
 +++ b/mm/vmscan.c
-@@ -2757,7 +2757,9 @@
+@@ -2485,7 +2485,10 @@
+  * shrink_inactive_list() is a helper for shrink_node().  It returns the number
+  * of reclaimed pages
+  */
+-static unsigned long shrink_inactive_list(unsigned long nr_to_scan,
++unsigned long shrink_inactive_list(unsigned long nr_to_scan,
++		struct lruvec *lruvec, struct scan_control *sc,
++		enum lru_list lru);
++unsigned long shrink_inactive_list(unsigned long nr_to_scan,
+ 		struct lruvec *lruvec, struct scan_control *sc,
+ 		enum lru_list lru)
+ {
+@@ -2605,7 +2608,11 @@
+  * The downside is that we have to touch folio->_refcount against each folio.
+  * But we had to alter folio->flags anyway.
+  */
+-static void shrink_active_list(unsigned long nr_to_scan,
++void shrink_active_list(unsigned long nr_to_scan,
++			       struct lruvec *lruvec,
++			       struct scan_control *sc,
++			       enum lru_list lru);
++void shrink_active_list(unsigned long nr_to_scan,
+ 			       struct lruvec *lruvec,
+ 			       struct scan_control *sc,
+ 			       enum lru_list lru)
+@@ -2757,8 +2764,12 @@
  	memalloc_noreclaim_restore(noreclaim_flag);
  
  	return nr_reclaimed;
@@ -59,9 +94,22 @@
 +EXPORT_SYMBOL_GPL(reclaim_pages);
 +EXPORT_TRACEPOINT_SYMBOL_GPL(mm_vmscan_kswapd_wake);
  
- static unsigned long shrink_list(enum lru_list lru, unsigned long nr_to_scan,
+-static unsigned long shrink_list(enum lru_list lru, unsigned long nr_to_scan,
++unsigned long shrink_list(enum lru_list lru, unsigned long nr_to_scan,
++				 struct lruvec *lruvec, struct scan_control *sc);
++unsigned long shrink_list(enum lru_list lru, unsigned long nr_to_scan,
  				 struct lruvec *lruvec, struct scan_control *sc)
-@@ -3233,6 +3235,7 @@
+ {
+@@ -3042,7 +3053,7 @@
+ 	fraction[1] = fp;
+ 	denominator = ap + fp;
+ out:
+-	trace_android_vh_tune_scan_type(&scan_balance);
++	trace_android_vh_tune_scan_type((char *)&scan_balance);
+ 	for_each_evictable_lru(lru) {
+ 		int file = is_file_lru(lru);
+ 		unsigned long lruvec_size;
+@@ -3233,6 +3244,7 @@
  
  	swappiness = mem_cgroup_swappiness(memcg);
  	trace_android_vh_tune_swappiness(&swappiness);
@@ -69,3 +117,11 @@
  
  	return swappiness;
  }
+@@ -8188,4 +8200,7 @@
+ 		count_vm_events(UNEVICTABLE_PGSCANNED, pgscanned);
+ 	}
+ }
+ EXPORT_SYMBOL_GPL(check_move_unevictable_folios);
++EXPORT_SYMBOL_GPL(shrink_inactive_list);
++EXPORT_SYMBOL_GPL(shrink_active_list);
++EXPORT_SYMBOL_GPL(shrink_list);

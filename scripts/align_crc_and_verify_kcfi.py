@@ -1,8 +1,8 @@
-"""Align Meizu 21 Pro __kcrctab CRCs (wait_spam_info) and verify 20 critical kCFI type hashes.
+"""Align Meizu 21 Pro __kcrctab CRCs (wait_spam_info) and verify 30 critical kCFI type hashes.
 
 Verifies:
-- 8 function inline kCFI pre-4B hashes (6 core + 2 P0 uclamp get/set)
-- 11 Meizu vendor hook __traceiter callback kCFI check immediates (9 MM + 2 binder)
+- 15 function inline kCFI pre-4B hashes (6 core + 2 P0 uclamp get/set + 7 dynamically looked-up stock symbols)
+- 14 Meizu/SmartSwap vendor hook __traceiter callback kCFI check immediates (9 MM + 2 binder + 3 vmscan/SmartSwap)
 - 1 binder_ioctl -> wait_spam_info indirect-call kCFI check immediate
 
 Pure Python standard-library ELF64 + ARM64 Image tool (zero external binary dependencies).
@@ -20,14 +20,21 @@ SHT_SYMTAB = 2
 # Stock Meizu 21 Pro 12.7.0.0A vendor module expected inline kCFI type hashes
 # (4 bytes immediately preceding function entry in ARM64 Image).
 EXPECTED_KCFI_HASHES: dict[str, int] = {
-    "shrink_slab": 0xC3B4BEAC,              # mz_kshrink_slabd.ko
-    "mem_cgroup_id_remove": 0x7180A14E,     # smartswap_zram.ko
-    "android_debug_symbol": 0x0EC970AB,     # mz_hang_dump.ko
-    "sched_show_task": 0x1703DDE1,          # mz_hang_dump.ko
-    "setup_per_zone_wmarks": 0xA540670C,    # mz_watermark_opt.ko / mz_hang_dump.ko
-    "find_lock_task_mm": 0xEA4A421A,        # mz_hang_dump.ko
-    "sysctl_sched_uclamp_get": 0x8D4C5B69,  # mz_thermal_boost.ko / mz_thermal_log.ko
-    "sysctl_sched_uclamp_set": 0x06DA45E1,  # mz_thermal_boost.ko
+    "shrink_slab": 0xC3B4BEAC,                    # mz_kshrink_slabd.ko
+    "mem_cgroup_id_remove": 0x7180A14E,           # smartswap_zram.ko compat guard
+    "android_debug_symbol": 0x0EC970AB,           # mz_hang_dump.ko
+    "sched_show_task": 0x1703DDE1,                # mz_hang_dump.ko
+    "setup_per_zone_wmarks": 0xA540670C,          # mz_watermark_opt.ko / mz_hang_dump.ko
+    "find_lock_task_mm": 0xEA4A421A,              # mz_hang_dump.ko
+    "sysctl_sched_uclamp_get": 0x8D4C5B69,        # mz_thermal_boost.ko / mz_thermal_log.ko
+    "sysctl_sched_uclamp_set": 0x06DA45E1,        # mz_thermal_boost.ko
+    "kallsyms_lookup_name": 0xAA7E236F,           # mz_hang_dump.ko / mz_freq_qos.ko
+    "ufshcd_query_descriptor_retry": 0xCDB46E82,  # ufs_qcom.ko (UFS FBO)
+    "ufshcd_query_attr": 0x26D5DF27,              # ufs_qcom.ko (UFS FBO)
+    "ufshcd_read_desc_param": 0x7907237A,         # ufs_qcom.ko (UFS health sysfs)
+    "end_buffer_write_sync": 0xD2948EB7,          # meizu_private.ko (mzprobe lookup)
+    "__brelse": 0xA3E5BFFB,                       # meizu_private.ko (mzprobe lookup)
+    "clk_set_duty_cycle": 0x07C4F73F,             # pwm_ir.ko (mzprobe lookup)
 }
 
 # Stock Meizu 21 Pro 12.7.0.0A vendor hook __traceiter callback kCFI hashes
@@ -44,6 +51,9 @@ EXPECTED_TRACEITER_KCFI_HASHES: dict[str, int] = {
     "__traceiter_android_vh_ra_tuning_max_page": 0x4F5F504F,               # mz_readahead_opt.ko
     "__traceiter_android_vh_binder_alloc": 0x65F310D0,                     # binder_info.ko (wake_up_spam_info)
     "__traceiter_android_vh_binder_ioctl": 0xDA47F60C,                     # binder_info.ko (android_vh_binder_ioctl_handler)
+    "__traceiter_android_vh_tune_scan_type": 0xA57A1738,                   # smartswap_zram.ko (tune_scan_type_hook, char *)
+    "__traceiter_android_vh_smartzram_tune_swappiness": 0xC2E31966,        # smartswap_zram.ko (smartzram_tune_swappiness_hook)
+    "__traceiter_android_vh_shrink_node_memcgs": 0x3C6C12F2,               # mz_mm_protect.ko (mm_protect_allpages, MGLRU shrink_one)
 }
 
 # Stock Meizu 21 Pro 12.7.0.0A kernel-to-module indirect-call kCFI checks
@@ -343,7 +353,7 @@ def main() -> None:
     ap.add_argument("--symvers", type=Path, help="Module.symvers for __kcrctab alignment sanity check")
     ap.add_argument("--symvers-out", type=Path, help="Optional output path for aligned Module.symvers")
     ap.add_argument("--patch-crc", action="store_true", help="Apply Meizu 21 Pro __kcrctab CRC overrides in-place")
-    ap.add_argument("--verify-kcfi", action="store_true", help="Verify all 20 critical kCFI hashes (8 inline + 11 traceiter callbacks + 1 callsite)")
+    ap.add_argument("--verify-kcfi", action="store_true", help="Verify all 30 critical kCFI hashes (15 inline + 14 traceiter callbacks + 1 callsite)")
     args = ap.parse_args()
 
     vmlinux = args.vmlinux.read_bytes()

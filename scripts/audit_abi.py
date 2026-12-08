@@ -275,7 +275,16 @@ CORE_KMI_SENTINELS = {
 SMARTSWAP_EXPORTS = {
     "mem_cgroup_id_put2": 0x72E5C410,
     "__tracepoint_android_vh_smartzram_tune_swappiness": 0x1523D65F,
+    "reclaim_pages": 0x2D55E4F4,
+    "__tracepoint_mm_vmscan_kswapd_wake": 0xD5E35F51,
+    "__traceiter_android_vh_tune_scan_type": 0x842CF72C,
 }
+
+STOCK_EXTRA_VMSCAN_EXPORTS = (
+    "shrink_inactive_list",
+    "shrink_active_list",
+    "shrink_list",
+)
 
 
 def verify_symvers(symvers_path: Path, baseline_path: Path, require_smartswap: bool = False) -> int:
@@ -314,6 +323,7 @@ def verify_symvers(symvers_path: Path, baseline_path: Path, require_smartswap: b
             hw_bad.append((sym, f"{got:#010x}" if got is not None else "MISSING", info["stock_crc"]))
 
     ss_ok, ss_bad = [], []
+    extra_ok, extra_miss = [], []
     if require_smartswap:
         for sym, want in SMARTSWAP_EXPORTS.items():
             got = built.get(sym)
@@ -321,6 +331,11 @@ def verify_symvers(symvers_path: Path, baseline_path: Path, require_smartswap: b
                 ss_ok.append(sym)
             else:
                 ss_bad.append((sym, f"{got:#010x}" if got is not None else "MISSING", f"{want:#010x}"))
+        for sym in STOCK_EXTRA_VMSCAN_EXPORTS:
+            if sym in built:
+                extra_ok.append(f"{sym}={built[sym]:#010x}")
+            else:
+                extra_miss.append(sym)
 
     print(f"Core KMI sentinels ({len(CORE_KMI_SENTINELS)}): FAIL={core_bad}")
     print(f"86 shifted-CRC symbols: OK={crc_ok}, MISMATCH={len(crc_bad)}, MISSING={len(crc_miss)}")
@@ -331,7 +346,8 @@ def verify_symvers(symvers_path: Path, baseline_path: Path, require_smartswap: b
     print(f"Hardware-critical custom exports: OK={hw_ok}, FAIL={hw_bad}")
     if require_smartswap:
         print(f"SmartSwap custom exports: OK={ss_ok}, FAIL={ss_bad}")
-    return 0 if (not core_bad and not crc_bad and not crc_miss and not hw_bad and not ss_bad) else 1
+        print(f"Stock extra vmscan exports: OK={extra_ok}, MISSING={extra_miss}")
+    return 0 if (not core_bad and not crc_bad and not crc_miss and not hw_bad and not ss_bad and not extra_miss) else 1
 
 
 def main() -> None:

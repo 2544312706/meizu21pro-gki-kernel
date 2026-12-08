@@ -47,7 +47,7 @@
  
  	return ret;
 +}
-+EXPORT_SYMBOL_GPL(scsi_execute_cmd_len);
++EXPORT_SYMBOL(scsi_execute_cmd_len);
 +
 +int scsi_execute_cmd(struct scsi_device *sdev, const unsigned char *cmd,
 +		     blk_opf_t opf, void *buffer, unsigned int bufflen,

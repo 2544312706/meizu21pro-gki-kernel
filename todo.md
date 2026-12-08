@@ -36,6 +36,16 @@
 
 ---
 
+## 待编译 / 真机验收（v1.3.1 预备）
+
+- [x] 补丁与门禁已落地（6.1.25 沙盒零冲突 + 原厂 12.7.0.0A `boot.img` 交叉自测通过），待触发 GitHub Actions 重编并实机验收：
+  - `patches/03-meizu-smartswap-zram.patch`：将 `android_vh_tune_scan_type` 原型由 `enum scan_balance *` 对齐为原厂 `char *`（消除 `smartswap_zram.ko` `tune_scan_type_hook` kCFI `0xa57a1738` 失配隐患并命中原厂 CRC `0x842cf72c`），并补齐原厂 `shrink_inactive_list` / `shrink_active_list` / `shrink_list` 导出（实现与原厂 6,503 导出符号 100% 对齐）。
+  - `patches/06-meizu-uclamp-and-mm-hooks.patch`：在 `mm/vmscan.c` 的 MGLRU `shrink_one()` 补齐原厂 `trace_android_vh_shrink_node_memcgs(memcg, &skip)` 调用点，恢复 `mz_mm_protect.ko` 全页保护回调 `mm_protect_allpages`（kCFI `0x3c6c12f2`）。
+  - `patches/02-meizu-qcom-hw-exports.patch` & `patches/08-meizu-binder-spam-hooks.patch`：对齐原厂导出许可（`scsi_execute_cmd_len` -> `EXPORT_SYMBOL`，`wait_spam_info` -> `EXPORT_SYMBOL_GPL`）。
+  - `scripts/align_crc_and_verify_kcfi.py` & `scripts/audit_abi.py`：kCFI 门禁由 20 项扩充至 **30 项**（新增 `kallsyms_lookup_name`、3 项 `ufshcd_*`、`end_buffer_write_sync`、`__brelse`、`clk_set_duty_cycle` 与 3 项 vmscan/SmartSwap `__traceiter_*`），`audit_abi.py --require-smartswap` 补齐 `reclaim_pages`、`__tracepoint_mm_vmscan_kswapd_wake`、`__traceiter_android_vh_tune_scan_type` 精确 CRC 及 `shrink_{inactive,active}_list`/`shrink_list` 存在性校验。
+
+---
+
 ## 已完成
 
 - [x] **v1.3（真机实测通过 & Release 发布）**：
