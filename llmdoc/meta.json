@@ -6,16 +6,16 @@
   },
   "documents": {
     "forensics/binary-forensics-pipeline.mdx": {
-      "validatedRevision": "40e61b16e8cbaf8f44559e6f4017d161d5ddc65a",
-      "verifiedAt": "2026-12-08T10:37:12.670Z"
+      "validatedRevision": "e0a5ba2906d246d4f44bfd1dc00f6e2984943d66",
+      "verifiedAt": "2026-12-08T11:40:01.705Z"
     },
     "gki-compat/abi-compatibility.mdx": {
-      "validatedRevision": "a96302da71f800809453b818a648f6391cf01acb",
-      "verifiedAt": "2026-12-08T11:35:46.996Z"
+      "validatedRevision": "e0a5ba2906d246d4f44bfd1dc00f6e2984943d66",
+      "verifiedAt": "2026-12-08T11:40:01.705Z"
     },
     "gki-compat/build-and-flash.mdx": {
-      "validatedRevision": "a96302da71f800809453b818a648f6391cf01acb",
-      "verifiedAt": "2026-12-08T11:35:46.996Z"
+      "validatedRevision": "e0a5ba2906d246d4f44bfd1dc00f6e2984943d66",
+      "verifiedAt": "2026-12-08T11:40:01.705Z"
     }
   },
   "convergence": {
