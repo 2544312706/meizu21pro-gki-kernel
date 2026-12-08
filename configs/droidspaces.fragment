@@ -1,0 +1,33 @@
+# Meizu 21 Pro (meizu21Pro / m2481) - Flyme 12.7.0.0A
+# Droidspaces (GKI kABI-safe containerization) optional Kconfig fragment
+# Must be paired with patches/10-droidspaces-sysvipc-kabi.patch!
+
+# Core IPC & namespaces (SYSVIPC relocated into ANDROID_KABI_RESERVE(6..8))
+CONFIG_SYSVIPC=y
+CONFIG_POSIX_MQUEUE=y
+CONFIG_IPC_NS=y
+CONFIG_PID_NS=y
+CONFIG_USER_NS=y
+
+# Hardware access (keep DEVTMPFS_MOUNT disabled so Android init manages /dev)
+CONFIG_DEVTMPFS=y
+# CONFIG_DEVTMPFS_MOUNT is not set
+
+# Networking (NAT / IPv6 NAT66 / Macvlan / UFW / Fail2ban)
+CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+CONFIG_IP6_NF_NAT=y
+CONFIG_IP6_NF_TARGET_MASQUERADE=y
+CONFIG_MACVLAN=y
+CONFIG_IP_NF_TARGET_REJECT=y
+CONFIG_IP6_NF_TARGET_REJECT=y
+CONFIG_NETFILTER_XT_TARGET_LOG=y
+CONFIG_NETFILTER_XT_MATCH_RECENT=y
+CONFIG_IP_SET=y
+CONFIG_IP_SET_HASH_IP=y
+CONFIG_IP_SET_HASH_NET=y
+CONFIG_NETFILTER_XT_SET=y
+
+# Must remain disabled on GKI (break thousands of KMI CRCs in sched/cgroup/sk_buff)
+# CONFIG_CFS_BANDWIDTH is not set
+# CONFIG_CGROUP_PIDS is not set
+# CONFIG_BRIDGE_NETFILTER is not set

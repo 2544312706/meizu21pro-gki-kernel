@@ -1,4 +1,4 @@
-name: Build Meizu 21 Pro GKI (SukiSU-Nova + SUSFS + KPM + SmartSwap)
+name: Build Meizu 21 Pro GKI (SukiSU-Nova + SUSFS + KPM + Droidspaces)
 
 on:
   workflow_dispatch:
@@ -12,7 +12,11 @@ on:
         required: false
         default: "-android14-11-maybe-dirty"
       enable_kpm:
-        description: "Patch final Image with SukiSU-Nova kptools-linux + kpimg (KernelPatch ABI v2, live-verified on Meizu 21 Pro 12.7.0.0A)"
+        description: "Patch final Image with SukiSU-Nova kptools-linux + kpimg (KernelPatch ABI v2)"
+        type: boolean
+        default: true
+      enable_droidspaces:
+        description: "Enable Droidspaces GKI kABI-safe containerization (SYSVIPC/PID_NS/IPC_NS/USER_NS/DEVTMPFS/IPv6 NAT/Macvlan/IPSet)"
         type: boolean
         default: true
 
@@ -92,6 +96,11 @@ jobs:
             git apply --check "$p"
             git apply "$p"
           done
+          if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
+            echo "==> Applying 10-droidspaces-sysvipc-kabi.patch"
+            git apply --check "$GITHUB_WORKSPACE/repo/patches/10-droidspaces-sysvipc-kabi.patch"
+            git apply "$GITHUB_WORKSPACE/repo/patches/10-droidspaces-sysvipc-kabi.patch"
+          fi
           rm -f android/abi_gki_protected_exports_*
           touch .scmversion
 
@@ -102,10 +111,18 @@ jobs:
           make $MAKE_ARGS gki_defconfig
           ./scripts/kconfig/merge_config.sh -m -O out out/.config \
             "$GITHUB_WORKSPACE/repo/configs/meizu21pro-smartswap-sukisu.fragment"
+          if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
+            ./scripts/kconfig/merge_config.sh -m -O out out/.config \
+              "$GITHUB_WORKSPACE/repo/configs/droidspaces.fragment"
+          fi
           ./scripts/config --file out/.config --set-str CONFIG_LOCALVERSION "${{ inputs.localversion }}"
           ./scripts/config --file out/.config --disable CONFIG_LOCALVERSION_AUTO
           make $MAKE_ARGS olddefconfig
-          python3 "$GITHUB_WORKSPACE/repo/scripts/verify_kconfig.py" out/.config
+          if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
+            python3 "$GITHUB_WORKSPACE/repo/scripts/verify_kconfig.py" --with-droidspaces out/.config
+          else
+            python3 "$GITHUB_WORKSPACE/repo/scripts/verify_kconfig.py" out/.config
+          fi
 
       - name: Build Image and Module.symvers
         working-directory: ${{ github.workspace }}/kernel
@@ -164,13 +181,22 @@ jobs:
           git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU_patch.git "$GITHUB_WORKSPACE/SukiSU_patch"
           cp -r "$GITHUB_WORKSPACE/SukiSU_patch/AnyKernel3" "$GITHUB_WORKSPACE/ak3"
           cp "$GITHUB_WORKSPACE/dist/Image" "$GITHUB_WORKSPACE/ak3/Image"
-          sed -i 's/kernel.string=.*/kernel.string=Meizu21Pro-12.7.0.0A SukiSU-Nova+SUSFS+KPM+SmartSwap/' "$GITHUB_WORKSPACE/ak3/anykernel.sh"
-          (cd "$GITHUB_WORKSPACE/ak3" && zip -r9 "$GITHUB_WORKSPACE/dist/AnyKernel3-meizu21Pro-12.7.0.0A-SukiSU-SUSFS-KPM-SmartSwap.zip" . -x "*.git*")
+          if [ "${{ inputs.enable_droidspaces }}" = "true" ] && [ "${{ inputs.enable_kpm }}" = "true" ]; then
+            VARIANT="Droidspaces-KPM"
+          elif [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
+            VARIANT="Droidspaces"
+          elif [ "${{ inputs.enable_kpm }}" = "true" ]; then
+            VARIANT="KPM"
+          else
+            VARIANT="noKPM"
+          fi
+          sed -i "s/kernel.string=.*/kernel.string=Meizu21Pro-12.7.0.0A SukiSU-Nova+SUSFS-${VARIANT}/" "$GITHUB_WORKSPACE/ak3/anykernel.sh"
+          (cd "$GITHUB_WORKSPACE/ak3" && zip -r9 "$GITHUB_WORKSPACE/dist/AnyKernel3-meizu21Pro-12.7.0.0A-SukiSU-SUSFS-${VARIANT}.zip" . -x "*.git*")
           ls -lh "$GITHUB_WORKSPACE/dist"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: meizu21pro-12.7.0.0A-sukisu-susfs-kpm-smartswap
+          name: meizu21pro-12.7.0.0A-sukisu-susfs
           path: ${{ github.workspace }}/dist/
           retention-days: 30

@@ -1,4 +1,4 @@
-"""Verify compiled kernel .config satisfies all Meizu 21 Pro 12.7.0.0A SmartSwap + SukiSU + SUSFS + KPM invariants."""
+"""Verify compiled kernel .config satisfies all Meizu 21 Pro 12.7.0.0A GKI invariants."""
 
 import argparse
 import sys
@@ -19,7 +19,7 @@ REQUIRED = {
     "CONFIG_DEBUG_INFO_BTF": "y",
     "CONFIG_TMPFS_XATTR": "y",
     "CONFIG_TMPFS_POSIX_ACL": "y",
-    # Must be disabled (system_dlkm sigs, custom exports, mm_struct/PG_* alignment, external Wi-Fi & SmartSwap)
+    # Must be disabled (system_dlkm sigs, custom exports, mm_struct/PG_* alignment, external Wi-Fi & stock ZRAM)
     "CONFIG_LOCALVERSION_AUTO": "n",
     "CONFIG_MODULE_SIG_PROTECT": "n",
     "CONFIG_MODULE_SIG_FORCE": "n",
@@ -30,7 +30,11 @@ REQUIRED = {
     "CONFIG_CFG80211": "n",
     "CONFIG_ZRAM": "n",
     "CONFIG_ZSMALLOC": "n",
-    # SmartSwap runtime deps
+    # Must stay disabled on GKI (break sched/cgroup/sk_buff KMI CRCs)
+    "CONFIG_CFS_BANDWIDTH": "n",
+    "CONFIG_CGROUP_PIDS": "n",
+    "CONFIG_BRIDGE_NETFILTER": "n",
+    # Stock memory / storage runtime deps
     "CONFIG_MEMCG": "y",
     "CONFIG_LRU_GEN": "y",
     "CONFIG_LRU_GEN_ENABLED": "y",
@@ -48,6 +52,25 @@ REQUIRED = {
     "CONFIG_BT_HCIUART": "m",
 }
 
+DROIDSPACES_REQUIRED = {
+    # Droidspaces (GKI kABI-safe containerization; paired with patches/10-droidspaces-sysvipc-kabi.patch)
+    "CONFIG_SYSVIPC": "y",
+    "CONFIG_POSIX_MQUEUE": "y",
+    "CONFIG_IPC_NS": "y",
+    "CONFIG_PID_NS": "y",
+    "CONFIG_USER_NS": "y",
+    "CONFIG_DEVTMPFS": "y",
+    "CONFIG_DEVTMPFS_MOUNT": "n",
+    "CONFIG_NETFILTER_XT_MATCH_ADDRTYPE": "y",
+    "CONFIG_IP6_NF_NAT": "y",
+    "CONFIG_IP6_NF_TARGET_MASQUERADE": "y",
+    "CONFIG_MACVLAN": "y",
+    "CONFIG_IP_SET": "y",
+    "CONFIG_IP_SET_HASH_IP": "y",
+    "CONFIG_IP_SET_HASH_NET": "y",
+    "CONFIG_NETFILTER_XT_SET": "y",
+}
+
 
 def parse_config(path: Path) -> dict[str, str]:
     cfg: dict[str, str] = {}
@@ -62,13 +85,17 @@ def parse_config(path: Path) -> dict[str, str]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Verify generated kernel .config against Meizu 21 Pro SmartSwap invariants.")
+    ap = argparse.ArgumentParser(description="Verify generated kernel .config against Meizu 21 Pro GKI invariants.")
     ap.add_argument("config_path", type=Path, help="Path to generated kernel .config")
+    ap.add_argument("--with-droidspaces", action="store_true", help="Also enforce Droidspaces GKI kABI-safe Kconfig invariants")
     args = ap.parse_args()
 
     cfg = parse_config(args.config_path)
+    expected = dict(REQUIRED)
+    if args.with_droidspaces:
+        expected.update(DROIDSPACES_REQUIRED)
     failures = []
-    for k, want in REQUIRED.items():
+    for k, want in expected.items():
         got = cfg.get(k, "n")
         if got != want:
             failures.append((k, got, want))
@@ -78,7 +105,8 @@ def main() -> None:
         for k, got, want in failures:
             print(f"  {k}: got={got!r}, want={want!r}")
         sys.exit(1)
-    print(f"KCONFIG GATE PASSED ({len(REQUIRED)}/{len(REQUIRED)} invariants satisfied)")
+    mode = "with Droidspaces" if args.with_droidspaces else "base (no Droidspaces)"
+    print(f"KCONFIG GATE PASSED ({len(expected)}/{len(expected)} invariants satisfied, {mode})")
 
 
 if __name__ == "__main__":

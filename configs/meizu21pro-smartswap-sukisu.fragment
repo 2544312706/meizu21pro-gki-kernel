@@ -1,6 +1,7 @@
 # Meizu 21 Pro (meizu21Pro / m2481) - Flyme 12.7.0.0A
-# SukiSU-Nova (builtin) + SUSFS + KPM + Stock SmartSwap ZRAM Kconfig fragment
+# Base SukiSU-Nova (builtin) + SUSFS + KPM + stock-aligned Kconfig fragment
 # Apply on top of AOSP android14-6.1 arch/arm64/configs/gki_defconfig
+# (Optional: also merge configs/droidspaces.fragment + patches/10-droidspaces-sysvipc-kabi.patch for Droidspaces)
 
 # --- SukiSU-Nova + SUSFS + KPM ---
 CONFIG_KSU=y
@@ -68,6 +69,11 @@ CONFIG_TMPFS_POSIX_ACL=y
 CONFIG_PANIC_TIMEOUT=30
 CONFIG_DEBUG_INFO_BTF=y
 CONFIG_DEBUG_INFO_BTF_MODULES=y
+
+# Must remain disabled on GKI (break thousands of KMI CRCs in sched/cgroup/sk_buff)
+# CONFIG_CFS_BANDWIDTH is not set
+# CONFIG_CGROUP_PIDS is not set
+# CONFIG_BRIDGE_NETFILTER is not set
 
 # --- Disable LTO for fast reproducible builds (matches stock CONFIG_LTO_NONE=y & kCFI without LTO) ---
 CONFIG_LTO_NONE=y

@@ -1,8 +1,8 @@
-# KernelGKI — Meizu 21 Pro (Flyme 12.7.0.0A) SukiSU-Nova + SUSFS + KPM + SmartSwap GKI 工程
+# KernelGKI — Meizu 21 Pro (Flyme 12.7.0.0A) SukiSU-Nova + SUSFS + KPM + Droidspaces GKI 工程
 
 [![License: GPL v2](https://img.shields.io/badge/License-GPL%20v2-blue.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html)
 
-本仓库用于 **Meizu 21 Pro (`meizu21Pro` / `m2481`, SM8650)** Flyme `12.7.0.0A` 的固件二进制取证、KMI/ABI 与 kCFI 兼容性审计，以及 **SukiSU-Nova (`builtin`) + SUSFS v2.4.0 + KPM (`KernelPatch 0xe00 ABI v2`) + 原厂 SmartSwap** 四合一 GKI 内核的自动化编译、门禁验收与原厂 AVB0 重打包。
+本仓库用于 **Meizu 21 Pro (`meizu21Pro` / `m2481`, SM8650)** Flyme `12.7.0.0A` 的固件二进制取证、KMI/ABI 与 kCFI 兼容性审计，以及 **SukiSU-Nova (`builtin`) + SUSFS v2.4.0 + KPM (`KernelPatch 0xe00 ABI v2`) + Droidspaces（GKI kABI-safe）** GKI 内核的本地 WSL2 加速编译、GitHub Actions 构建、门禁验收与原厂 AVB0 重打包（完整保留全部原厂特性，包括 SmartSwap、温控 uclamp、内存调优与 Binder 防骚扰）。
 
 > [!CAUTION]
 > **免责声明（Disclaimer）**
@@ -14,9 +14,9 @@
 
 ---
 
-## 实机验证状态（v1.3）
+## 实机验证状态（v1.4 预备：含 Droidspaces + v1.3.1 原厂对齐修复）
 
-已在真机 **Meizu 21 Pro (`m2481`) Flyme `12.7.0.0A`** 实机验证全部功能正常运行：
+已在真机 **Meizu 21 Pro (`m2481`) Flyme `12.7.0.0A`** 实机验证核心功能正常运行：
 
 | 项目 | 实机验证结果 |
 | :--- | :--- |
@@ -24,10 +24,10 @@
 | Root 方案 | **SukiSU-Nova `v3.0.0` (`builtin`)**，`uid=0(root)` / `u:r:ksu:s0` 正常 |
 | 隐藏框架 | **SUSFS `v2.4.0`**（含 `readdir`/`maps` 锁优化 + VFS `lookup_fast`/`stat`/`fd` 内联 O(1) 位检测短路）+ SukiSU `selinux_hide` 实机生效，春秋检测 `SELinux access seqno` 与 `Tampered kernel` 双项告警均已消除 |
 | 内核模块扩展（KPM） | **KernelPatch `0xe00` ABI v2** 实机激活（`ksud kpm version` 返回 `3584 (20:07:48 Oct 27 2026)`） |
-| 全机驱动与符号审计 | 全机 696 个内核模块 **3,281 / 3,281** 符号源码级零缺失零失配（含 `wait_spam_info` 原生 CRC `0x337267f8`，无需二进制改写）；开机 472+ 模块 0 `Unknown symbol` / 0 CRC 失配 / 0 `CFI failure` / 0 `Oops` |
-| kCFI 哈希校验 | **20 / 20** 项 kCFI 类型哈希（8 项核心/uclamp 内联哈希 + 11 项魅族 MM/Binder `__traceiter_*` 回调哈希 + 1 项 `binder_ioctl -> wait_spam_info` 间调哈希）100% 匹配 |
-| 原厂温控、内存与冻结防骚扰（零空桩） | 全机 **11 / 11** 魅族私有 vendor hook 彻底零空桩：还原 `sysctl_sched_uclamp_get/set`（`mz_thermal_boost` / `mz_thermal_log`）、9 项内存调优 hook（`mz_mm_vip` / `mz_mm_protect` / `mz_compaction_opt` / `mz_watermark_opt` / `mz_readahead_opt`）及最后 2 项 Binder 冻结防骚扰 hook 与 `wait_spam_info`（`binder_info`） |
-| 原厂 SmartSwap | 保留 `mem_cgroup_id_put2` 与 `android_vh_smartzram_tune_swappiness`，解锁后 `smartswap` + `zram0` + `/data/swapfile` 正常启用 |
+| 容器运行时（Droidspaces） | **GKI kABI-safe 完整集成**（`ANDROID_KABI_RESERVE(6..8)` 零漂移）：实机验证 `mnt`/`pid`/`uts`/`ipc`/`net`/`user`/`cgroup` 全命名空间、`devtmpfs`/`overlay`/`cgroup2`/`fuse`/`mqueue`、`SYSVIPC`/`POSIX_MQUEUE`/IPv6 NAT/Macvlan/IPSet，且 `unshare -p -f -i -u -m`（`pid=1`）与 `unshare -U -r`（`uid=0`）实测通过 |
+| 全机驱动与符号审计 | 全机 696 个内核模块 **3,281 / 3,281** 符号源码级零缺失零失配（含 `wait_spam_info` 原生 CRC `0x337267f8`，0 次二进制改写）；开机 472 模块 0 `Unknown symbol` / 0 CRC 失配 / 0 `CFI failure` / 0 `Oops` |
+| kCFI 哈希校验 | **30 / 30** 项 kCFI 类型哈希（15 项核心/uclamp/动态查找前导哈希 + 14 项魅族/vmscan `__traceiter_*` 回调哈希 + 1 项 `binder_ioctl -> wait_spam_info` 间调哈希）100% 匹配 |
+| 原厂温控、内存、SmartSwap 与冻结防骚扰 | 全机魅族私有 vendor hook 彻底零空桩：还原 `sysctl_sched_uclamp_get/set`、全部内存调优 hook（含 MGLRU `shrink_one()` 的 `android_vh_shrink_node_memcgs` 与 `android_vh_tune_scan_type` `char *` 对齐）、Binder 冻结防骚扰 hook 与 `wait_spam_info`，原厂 SmartSwap 默认保留 |
 | AVB0 & `/data` 解密 | 完整保留原厂 `rollback_index=1696464000` 及 `AvbPropertyDescriptor`（`SPL:0x297A`），Android 14 KeyMint 解密正常无退回 Recovery |
 | 基础硬件 | Wi-Fi、蓝牙、蜂窝网络/通话、相机、触控均实测正常 |
 
@@ -38,7 +38,7 @@
 > 大体积固件、解包镜像、`backup/`、`dist/` 与 `.ko` 均通过 `.gitignore` 排除在 Git 版本控制之外。
 
 - `.github/workflows/build-meizu21pro-gki.yml`：GitHub Actions 一键编译工作流（AOSP `deprecated/android14-6.1-2023-10` + `clang-r487747c` + SukiSU-Nova `builtin` + SUSFS `v2.4.0` + `kptools-linux` + `kpimg` KPM 注入 + Kconfig/kCFI/ABI 三重硬门禁 + AnyKernel3 打包）。
-- `patches/`：在纯净 AOSP `deprecated/android14-6.1-2023-10` 上 100% 零冲突验证的 10 份补丁（**彻底零空桩**）：
+- `patches/`：在纯净 AOSP `deprecated/android14-6.1-2023-10` 上 100% 零冲突验证的 11 份补丁（**彻底零空桩**）：
   - `00-susfs-gki-android14-6.1.25.patch`：SUSFS `v2.4.0` 面向 `6.1.25` 的完整移植补丁（仅修改 `.c`/`Makefile`，保持零 `include/` 改动以避免 KMI 污染）。
   - `01-meizu-filename-refcnt-abi.patch`：复现原厂 `struct filename.refcnt`（`int` → `atomic_t`，无 `__GENKSYMS__` 保护），还原 86 个漂移 CRC。
   - `02-meizu-qcom-hw-exports.patch`：补齐 `scsi_execute_cmd_len`（UFS，`EXPORT_SYMBOL` 对齐原厂）与 `pm_system_irq_wakeup`（Wi-Fi / Glink）。
@@ -49,18 +49,22 @@
   - `07-selinux-hide-access-seqno.patch`：修复春秋检测 `SELinux access seqno` 异常，当 `selinux_hide` 启用时将非 root 应用对 `/sys/fs/selinux/access` 的查询委托至 SukiSU-Nova 纯净 `backup_sepolicy` 路径并强制对齐 `avd.seqno` 与 `status->policyload`。
   - `08-meizu-binder-spam-hooks.patch`：将 `04` 遗留的最后 2 个 Binder vendor hook（`android_vh_binder_alloc`、`android_vh_binder_ioctl`）升级为精确原厂签名与调用点，并在 `drivers/android/binder.c` 还原真实函数指针 `int (*wait_spam_info)(void __user *ubuf)`（`EXPORT_SYMBOL_GPL` 对齐原厂，源码级原生命中原厂 CRC `0x337267f8`，无需二进制 CRC 改写；全机 11/11 魅族私有 hook 彻底零空桩）。
   - `09-susfs-vfs-inline-fastpath.patch`：针对 `CONFIG_LTO_NONE=y` 无法跨文件内联的问题，在 `fs/namei.c`（7 处路径查找热路径）、`fs/stat.c`、`fs/proc/task_mmu.c` 与 `fs/proc/fd.c` 增加文件内 `static inline` O(1) 位检测前置短路（单条 `tbz` 指令跳过跨 TU 调用、PAC 开销、UID 取模与 `super_block` 解引用，保持零 `include/` 改动）。
+  - `10-droidspaces-sysvipc-kabi.patch`：Droidspaces GKI kABI 补丁，将 `CONFIG_SYSVIPC=y` 所需的 `struct sysv_sem`（8B）与 `struct sysv_shm`（16B）移入 `struct task_struct` 末尾空闲槽位 `ANDROID_KABI_RESERVE(6..8)`，在不偏移任何 KMI CRC 的前提下完整启用 `SYSVIPC`、`POSIX_MQUEUE`、`PID_NS`、`IPC_NS`、`USER_NS`、`DEVTMPFS`、IPv6 NAT、Macvlan 与 IPSet。
 - `modules/mz21pro_haptic_f0_fix/`：个人可选零挂载 KSU 模块，用于在原厂 `haptic_aac.ko` 延迟加载通用固件覆写 130 Hz 后自动恢复本机 `private` 分区的出厂 LRA F0 校准值（仅收录于仓库自用，不随 Release 分发）。
 - `modules/A-FLYme_Battery_Status/`：个人自用修复版 KSU 模块（基于 `AieXile` 的 `A-FLYme电池健康度`），修复 `meizu21Pro` 大小写不匹配导致售后健康度显示 `N/A`、修正 `BA481` 容量基准对齐原厂 `mz_chg_interface.ko` 官方 SOH 口径，并修复 SukiSU/KSU 下 `busybox crond` 整点定时刷新（仅收录于仓库自用，不随 Release 分发）。
-- `configs/meizu21pro-smartswap-sukisu.fragment`：SmartSwap + SukiSU-Nova + SUSFS + KPM + 原厂对齐 Kconfig 碎片。
+- `configs/`：
+  - `meizu21pro-smartswap-sukisu.fragment`：基础 Kconfig 碎片（SukiSU-Nova + SUSFS + KPM + 原厂对齐，保留原厂 SmartSwap）。
+  - `droidspaces.fragment`：Droidspaces（GKI kABI-safe）可选 Kconfig 碎片（与 `patches/10-droidspaces-sysvipc-kabi.patch` 配对）。
 - `specs/meizu21pro-12.7.0.0A-abi-baseline.json`：Flyme `12.7.0.0A` 全机 696 模块 3,281 符号的机器可校验 ABI 黄金基线。
 - `scripts/`：
   - `erofs_reader.py`：纯 Python EROFS 只读解包库。
   - `inspect_firmware.py`：解析全量包元数据、`boot.img` / `init_boot.img`（Header v4 + IKCONFIG）及 `vbmeta*.img`。
   - `audit_abi.py`：全量审计 `vendor_boot` / `vendor_dlkm` / `system_dlkm` 符号或校验 `Module.symvers`（支持 `--require-smartswap`）。
   - `diff_btf.py`：从 `boot.img` 内嵌 BTF 比对 AOSP STG 结构体。
-  - `verify_kconfig.py`：编译前强制校验 `.config` 的 **36 项**不变量（含 `LOCALVERSION`、`DAMON=n`、`BLK_CGROUP_IOPRIO=n` 等）。
-  - `align_crc_and_verify_kcfi.py`：校验 **30 项** kCFI 哈希（15 项核心/uclamp/动态查找函数前导哈希 + 14 项魅族/SmartSwap `__traceiter_*` 回调哈希 + 1 项 `binder_ioctl -> wait_spam_info` 间调校验），并自检 `__kcrctab` 全表 CRC 与 `wait_spam_info` (`0x337267f8`)。
+  - `verify_kconfig.py`：编译前强制校验 `.config` 不变量（基础 **39 项**；传 `--with-droidspaces` 扩展至 **54 项**，含 Droidspaces kABI-safe 必选项与 `CFS_BANDWIDTH=n`/`CGROUP_PIDS=n`/`BRIDGE_NETFILTER=n`/`DEVTMPFS_MOUNT=n` 禁忌守卫）。
+  - `align_crc_and_verify_kcfi.py`：校验 **30 项** kCFI 哈希（15 项核心/uclamp/动态查找函数前导哈希 + 14 项魅族/vmscan `__traceiter_*` 回调哈希 + 1 项 `binder_ioctl -> wait_spam_info` 间调校验），并自检 `__kcrctab` 全表 CRC 与 `wait_spam_info` (`0x337267f8`)。
   - `repack_boot_v4.py`：纯 Python 重打包原厂 `boot.img`（Header v4）；`--with-unsigned-avb` 自动保留原厂 `AVB0` `rollback_index` 与全部 `AvbPropertyDescriptor` 并重算 SHA-256 Hash Descriptor。
+  - `build_wsl2.sh`：本地 WSL2 一键加速编译流水线（复用 `~/kgki_build` 缓存与增量 `out/`，32 核单轨实测约 **3 分 13 秒**；支持 `--all-variants` 一键编齐全部 4 个 Release 变体并生成 `SHA256SUMS.txt`，全自动执行 Kconfig + 30 项 kCFI + 全机 696 模块 3,281 符号零漂移门禁 + KPM 注入 + 96MB AVB0 重打包）。
 - `llmdoc/`：由 `@tokenroll/llmdoc` V3 管理的持久化架构、ABI/kCFI/AVB0 契约与编译刷机指南知识库。
 
 ---
@@ -69,9 +73,14 @@
 
 ### 1. 使用预编译 Release（推荐）
 
-前往本仓库 **Releases** 页面下载最新正式版（`v1.3` 及以上）对应镜像并核对 `SHA256SUMS.txt`：
-- **推荐（四合一满血版，含 KPM）**：`boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-KPM-SmartSwap-v1.3.img`
-- **对照版（无 KPM）**：`boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-noKPM-SmartSwap-v1.3.img`
+前往本仓库 **Releases** 页面下载对应变体镜像并核对 `SHA256SUMS.txt`（全部变体均默认内置 SukiSU-Nova + SUSFS 并完整保留原厂特性）：
+
+| Release 变体 | 文件名格式 | 适用场景 |
+| :--- | :--- | :--- |
+| **Droidspaces + KPM（满血版）** | `boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-Droidspaces-KPM-<ver>.img` | 需要 Linux 容器（Droidspaces）且使用 KPM 内核模块 |
+| **Droidspaces** | `boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-Droidspaces-<ver>.img` | 需要 Droidspaces 容器，不需要 KPM |
+| **KPM** | `boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-KPM-<ver>.img` | 日常主力 + KPM 内核模块，不启用容器选项 |
+| **无 KPM** | `boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-noKPM-<ver>.img` | 最纯净日常主力版（仅 SukiSU-Nova + SUSFS） |
 
 ```bash
 # 0. 校验文件完整性
@@ -86,8 +95,8 @@ fastboot getvar current-slot
 #    假设当前活跃槽位为 b（若为 a 请替换为 _a）：
 fastboot flash init_boot_b /path/to/stock_init_boot.img
 
-# 3. 刷入已保留原厂 AVB0 SPL 属性的 boot 镜像
-fastboot flash boot_b boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-KPM-SmartSwap-v1.3.img
+# 3. 刷入已保留原厂 AVB0 SPL 属性的 boot 镜像（以满血版为例）
+fastboot flash boot_b boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-Droidspaces-KPM-<ver>.img
 
 # 4. 重启进入系统，安装配套管理器 SukiSU-Nova (v3.0.0+)
 fastboot reboot
@@ -97,12 +106,15 @@ fastboot reboot
 > - 魅族 21 Pro 的 ABL 要求 `boot` 分区带有合法 `AVBf` Footer，且必须保留原厂 `AVB0` 的 `rollback_index` 和 `AvbPropertyDescriptor`（`SPL:0x297A`）；自行重打包时**务必添加 `--with-unsigned-avb` 参数**，否则会落回 Fastboot 或因 KeyMint SPL 降级导致无法解密 `/data`。
 > - 内核内置的是 **SukiSU-Nova**（`KernelPatch ABI v2`），请使用配套的 **SukiSU-Nova** 管理器（而非旧版 SukiSU-Ultra）以正常使用 KPM 等全部特性。
 
-### 2. 自行编译与本地重打包
+### 2. 本地 WSL2 一键加速编译（推荐，约 3 分钟）或 GitHub Actions 编译
 
 ```bash
-# 1. 在 GitHub Actions 手动触发 Build Meizu 21 Pro GKI，下载产物 Image（已用 kptools-linux + kpimg 注入 KPM）
+# 方式 A：本地 WSL2 一键加速编译（复用 ~/kgki_build 缓存与增量 out/）
+bash scripts/build_wsl2.sh                          # 编 Droidspaces+KPM 与 Droidspaces 两版
+bash scripts/build_wsl2.sh --no-droidspaces         # 编 KPM 与 noKPM 两版
+bash scripts/build_wsl2.sh --all-variants --version v1.4  # 一键编齐全部 4 个 Release 变体 + SHA256SUMS.txt
 
-# 2. 基于本机原厂 output/boot.img 重打包（必须带 --with-unsigned-avb 保留原厂 AVB0 属性与 SPL）
+# 方式 B：在 GitHub Actions 手动触发 Build Meizu 21 Pro GKI（可选 enable_droidspaces / enable_kpm），下载产物 Image 后本地重打包
 python scripts/repack_boot_v4.py \
   --stock-boot output/boot.img \
   --kernel path/to/Image \
@@ -127,6 +139,7 @@ fastboot reboot
 - 本项目借鉴并感谢以下开源社区项目与研究思路：
   - [FengFaQ/MEIZU21GKI](https://github.com/FengFaQ/MEIZU21GKI)（SM8650 魅族 `shrink_slab` / `mem_cgroup_id_remove` kCFI 内联哈希、私有 vendor hook、`wait_spam_info` CRC 对齐与 Kconfig 对齐参考）
   - [h1k4r/m2481-kernel](https://github.com/h1k4r/m2481-kernel)（Meizu 21 Pro `m2481` 6.1.25 社区基线交叉核验参考：`android_vh_tune_scan_type` `char *` 签名、`shrink_one()` MGLRU `android_vh_shrink_node_memcgs` 调用点、3 项 `vmscan` 导出及动态查找函数 kCFI 覆盖）
+  - [ravindu644/Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS)（Android 原生容器运行时与 GKI 6.1 `SYSVIPC` `ANDROID_KABI_RESERVE(6..8)` 零漂移 kABI 方案参考）
   - [SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Ultra) & [SukiSU_patch](https://github.com/SukiSU-Nova/SukiSU_patch)（Builtin KernelSU 与 KPM `kptools-linux` / `kpimg` ABI v2）
   - [susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu)（SUSFS v2.4.0）
   - [bmax121/KernelPatch](https://github.com/bmax121/KernelPatch)（KPM 内核模块框架）
