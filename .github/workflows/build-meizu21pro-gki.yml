@@ -11,10 +11,6 @@ on:
         description: "Kernel LOCALVERSION suffix (must match stock 6.1.25-android14-11-maybe-dirty for system_dlkm)"
         required: false
         default: "-android14-11-maybe-dirty"
-      enable_kpm:
-        description: "Patch final Image with SukiSU-Nova kptools-linux + kpimg (KernelPatch ABI v2)"
-        type: boolean
-        default: true
       enable_droidspaces:
         description: "Enable Droidspaces GKI kABI-safe containerization (SYSVIPC/PID_NS/IPC_NS/USER_NS/DEVTMPFS/IPv6 NAT/Macvlan/IPSet)"
         type: boolean
@@ -154,7 +150,6 @@ jobs:
             --require-smartswap
 
       - name: Save unpatched Image & patch with SukiSU-Nova kptools-linux + kpimg (ABI v2)
-        if: ${{ inputs.enable_kpm }}
         working-directory: ${{ github.workspace }}/kernel/out/arch/arm64/boot
         run: |
           cp Image Image.unpatched
@@ -181,14 +176,10 @@ jobs:
           git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU_patch.git "$GITHUB_WORKSPACE/SukiSU_patch"
           cp -r "$GITHUB_WORKSPACE/SukiSU_patch/AnyKernel3" "$GITHUB_WORKSPACE/ak3"
           cp "$GITHUB_WORKSPACE/dist/Image" "$GITHUB_WORKSPACE/ak3/Image"
-          if [ "${{ inputs.enable_droidspaces }}" = "true" ] && [ "${{ inputs.enable_kpm }}" = "true" ]; then
+          if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
             VARIANT="Droidspaces-KPM"
-          elif [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
-            VARIANT="Droidspaces"
-          elif [ "${{ inputs.enable_kpm }}" = "true" ]; then
-            VARIANT="KPM"
           else
-            VARIANT="noKPM"
+            VARIANT="KPM"
           fi
           sed -i "s/kernel.string=.*/kernel.string=Meizu21Pro-12.7.0.0A SukiSU-Nova+SUSFS-${VARIANT}/" "$GITHUB_WORKSPACE/ak3/anykernel.sh"
           (cd "$GITHUB_WORKSPACE/ak3" && zip -r9 "$GITHUB_WORKSPACE/dist/AnyKernel3-meizu21Pro-12.7.0.0A-SukiSU-SUSFS-${VARIANT}.zip" . -x "*.git*")

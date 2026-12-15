@@ -14,7 +14,7 @@
 
 ---
 
-## 实机验证状态（v1.4 预备：含 Droidspaces + v1.3.1 原厂对齐修复）
+## 实机验证状态（v1.4：含 Droidspaces + v1.3.1 原厂对齐修复）
 
 已在真机 **Meizu 21 Pro (`m2481`) Flyme `12.7.0.0A`** 实机验证核心功能正常运行：
 
@@ -64,7 +64,7 @@
   - `verify_kconfig.py`：编译前强制校验 `.config` 不变量（基础 **39 项**；传 `--with-droidspaces` 扩展至 **54 项**，含 Droidspaces kABI-safe 必选项与 `CFS_BANDWIDTH=n`/`CGROUP_PIDS=n`/`BRIDGE_NETFILTER=n`/`DEVTMPFS_MOUNT=n` 禁忌守卫）。
   - `align_crc_and_verify_kcfi.py`：校验 **30 项** kCFI 哈希（15 项核心/uclamp/动态查找函数前导哈希 + 14 项魅族/vmscan `__traceiter_*` 回调哈希 + 1 项 `binder_ioctl -> wait_spam_info` 间调校验），并自检 `__kcrctab` 全表 CRC 与 `wait_spam_info` (`0x337267f8`)。
   - `repack_boot_v4.py`：纯 Python 重打包原厂 `boot.img`（Header v4）；`--with-unsigned-avb` 自动保留原厂 `AVB0` `rollback_index` 与全部 `AvbPropertyDescriptor` 并重算 SHA-256 Hash Descriptor。
-  - `build_wsl2.sh`：本地 WSL2 一键加速编译流水线（复用 `~/kgki_build` 缓存与增量 `out/`，32 核单轨实测约 **3 分 13 秒**；支持 `--all-variants` 一键编齐全部 4 个 Release 变体并生成 `SHA256SUMS.txt`，全自动执行 Kconfig + 30 项 kCFI + 全机 696 模块 3,281 符号零漂移门禁 + KPM 注入 + 96MB AVB0 重打包）。
+  - `build_wsl2.sh`：本地 WSL2 一键加速编译流水线（复用 `~/kgki_build` 缓存与增量 `out/`，32 核单轨实测约 **3 分 13 秒**；支持 `--all-variants` 一键编齐全部 2 个 Release 变体并生成 `SHA256SUMS.txt`，默认全变体均注入 KPM，全自动执行 Kconfig + 30 项 kCFI + 全机 696 模块 3,281 符号零漂移门禁 + KPM 注入 + 96MB AVB0 重打包）。
 - `llmdoc/`：由 `@tokenroll/llmdoc` V3 管理的持久化架构、ABI/kCFI/AVB0 契约与编译刷机指南知识库。
 
 ---
@@ -73,14 +73,12 @@
 
 ### 1. 使用预编译 Release（推荐）
 
-前往本仓库 **Releases** 页面下载对应变体镜像并核对 `SHA256SUMS.txt`（全部变体均默认内置 SukiSU-Nova + SUSFS 并完整保留原厂特性）：
+前往本仓库 **Releases** 页面下载对应变体镜像并核对 `SHA256SUMS.txt`（全部变体均默认内置 **SukiSU-Nova + SUSFS + KPM** 并完整保留原厂特性，仅区分是否包含 Droidspaces）：
 
 | Release 变体 | 文件名格式 | 适用场景 |
 | :--- | :--- | :--- |
-| **Droidspaces + KPM（满血版）** | `boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-Droidspaces-KPM-<ver>.img` | 需要 Linux 容器（Droidspaces）且使用 KPM 内核模块 |
-| **Droidspaces** | `boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-Droidspaces-<ver>.img` | 需要 Droidspaces 容器，不需要 KPM |
-| **KPM** | `boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-KPM-<ver>.img` | 日常主力 + KPM 内核模块，不启用容器选项 |
-| **无 KPM** | `boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-noKPM-<ver>.img` | 最纯净日常主力版（仅 SukiSU-Nova + SUSFS） |
+| **Droidspaces 版（含 KPM）** | `boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-Droidspaces-KPM-<ver>.img` | 需要 Linux 容器（Droidspaces）的满血全功能版 |
+| **标准版（无 Droidspaces，含 KPM）** | `boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-KPM-<ver>.img` | 日常主力版（SukiSU-Nova + SUSFS + KPM，不启用容器选项） |
 
 ```bash
 # 0. 校验文件完整性
@@ -109,12 +107,12 @@ fastboot reboot
 ### 2. 本地 WSL2 一键加速编译（推荐，约 3 分钟）或 GitHub Actions 编译
 
 ```bash
-# 方式 A：本地 WSL2 一键加速编译（复用 ~/kgki_build 缓存与增量 out/）
-bash scripts/build_wsl2.sh                          # 编 Droidspaces+KPM 与 Droidspaces 两版
-bash scripts/build_wsl2.sh --no-droidspaces         # 编 KPM 与 noKPM 两版
-bash scripts/build_wsl2.sh --all-variants --version v1.4  # 一键编齐全部 4 个 Release 变体 + SHA256SUMS.txt
+# 方式 A：本地 WSL2 一键加速编译（复用 ~/kgki_build 缓存与增量 out/，全变体均内置 KPM）
+bash scripts/build_wsl2.sh                                # 编含 Droidspaces 版（Droidspaces-KPM）
+bash scripts/build_wsl2.sh --no-droidspaces               # 编无 Droidspaces 标准版（KPM）
+bash scripts/build_wsl2.sh --all-variants --version v1.5  # 一键编齐全部 2 个 Release 变体 + SHA256SUMS.txt
 
-# 方式 B：在 GitHub Actions 手动触发 Build Meizu 21 Pro GKI（可选 enable_droidspaces / enable_kpm），下载产物 Image 后本地重打包
+# 方式 B：在 GitHub Actions 手动触发 Build Meizu 21 Pro GKI（均内置 KPM，仅可选 enable_droidspaces），下载产物 Image 后本地重打包
 python scripts/repack_boot_v4.py \
   --stock-boot output/boot.img \
   --kernel path/to/Image \

@@ -36,14 +36,14 @@
 
 ---
 
-## 已实机刷入验证（v1.4 预备：v1.3.1 原厂对齐修复 + Droidspaces + 4 变体 WSL2 矩阵）
+## 已实机刷入验证（v1.4：v1.3.1 原厂对齐修复 + Droidspaces + WSL2 本地流水线）
 
 - [x] **本地 WSL2（32 核）编译与真机刷入验收通过（满血版 `Droidspaces+KPM` 已刷入 `boot_b`）**：
   - `patches/03-meizu-smartswap-zram.patch`：将 `android_vh_tune_scan_type` 原型由 `enum scan_balance *` 对齐为原厂 `char *`（消除 `smartswap_zram.ko` `tune_scan_type_hook` kCFI `0xa57a1738` 失配隐患并命中原厂 CRC `0x842cf72c`），并补齐原厂 `shrink_inactive_list` (`0xd2d1e4a6`) / `shrink_active_list` (`0xdeaecd49`) / `shrink_list` (`0x3fdf0ef7`) 导出。
   - `patches/06-meizu-uclamp-and-mm-hooks.patch`：在 `mm/vmscan.c` 的 MGLRU `shrink_one()` 补齐原厂 `trace_android_vh_shrink_node_memcgs(memcg, &skip)` 调用点，恢复 `mz_mm_protect.ko` 全页保护回调 `mm_protect_allpages`（kCFI `0x3c6c12f2`）。
   - `patches/02-meizu-qcom-hw-exports.patch` & `patches/08-meizu-binder-spam-hooks.patch`：对齐原厂导出许可（`scsi_execute_cmd_len` -> `EXPORT_SYMBOL`，`wait_spam_info` -> `EXPORT_SYMBOL_GPL`）。
   - `patches/10-droidspaces-sysvipc-kabi.patch` & `configs/droidspaces.fragment`：集成 **Droidspaces**（通过 `ANDROID_KABI_RESERVE(6..8)` 零漂移启用 `SYSVIPC`、`POSIX_MQUEUE`、`PID_NS`、`IPC_NS`、`USER_NS`、`DEVTMPFS`、IPv6 NAT、Macvlan、IPSet；锁定禁用破坏 KMI 的 `CFS_BANDWIDTH`/`CGROUP_PIDS`/`BRIDGE_NETFILTER`/`DEVTMPFS_MOUNT`）。
-  - `scripts/build_wsl2.sh` & 4 变体矩阵：移除对外命名的 `SmartSwap` 标签，支持一键构建 4 个 Release 变体（`Droidspaces-KPM` / `Droidspaces` / `KPM` / `noKPM`）及 `SHA256SUMS.txt`；`verify_kconfig.py` 支持基础 39 项与 `--with-droidspaces` 54 项校验；`align_crc_and_verify_kcfi.py` 扩展至 **30/30** kCFI 门禁。
+  - `scripts/build_wsl2.sh` & Release 矩阵：移除对外命名的 `SmartSwap` 标签，v1.4 发布 4 变体后后续 Release 统一收敛为 **2 个变体**（均强制内置 KPM，仅分有无 Droidspaces：`Droidspaces-KPM` / `KPM`）并自动生成 `SHA256SUMS.txt`；`verify_kconfig.py` 支持基础 39 项与 `--with-droidspaces` 54 项校验；`align_crc_and_verify_kcfi.py` 扩展至 **30/30** kCFI 门禁。
   - **真机实测结果**：472 模块零报错加载、0 `CFI failure`/0 `Oops`、`/proc/version` 与原厂一致、KPM `3584` 激活、`mz_mm_protect`/`vip_task`/`mz_lock` 正常、`unshare -p -f -i -u -m`（`pid=1`）与 `unshare -U -r`（`uid=0`）实测通过。
 
 ---

@@ -1,20 +1,17 @@
 #!/usr/bin/env bash
 # Meizu 21 Pro (m2481 / Flyme 12.7.0.0A) Local WSL2 Accelerated GKI Build Script
-# Release variants (stock SmartSwap & Meizu hooks always preserved by default):
-#   1. Droidspaces-KPM  (SukiSU-Nova + SUSFS + Droidspaces + KPM)
-#   2. Droidspaces      (SukiSU-Nova + SUSFS + Droidspaces, no KPM)
-#   3. KPM              (SukiSU-Nova + SUSFS + KPM)
-#   4. noKPM            (SukiSU-Nova + SUSFS, no KPM)
+# Release variants (KPM & stock SmartSwap/Meizu hooks always included; only differ by Droidspaces):
+#   1. Droidspaces-KPM  (SukiSU-Nova + SUSFS + KPM + Droidspaces)
+#   2. KPM              (SukiSU-Nova + SUSFS + KPM, no Droidspaces)
 #
 # Usage:
 #   bash scripts/build_wsl2.sh [options]
-#     --all-variants    Build all 4 Release variants & generate dist/SHA256SUMS.txt
-#     --no-droidspaces  Build base KPM & noKPM variants (skip patch 10 & droidspaces.fragment)
-#     --no-kpm          Skip KPM injection (only emit non-KPM image for the selected track)
+#     --all-variants    Build both Release variants (Droidspaces-KPM & KPM) & generate dist/SHA256SUMS.txt
+#     --no-droidspaces  Build KPM variant without Droidspaces (skip patch 10 & droidspaces.fragment)
 #     --no-repack       Skip 96MB AVB0 boot.img repacking
 #     --clean-out       Wipe out/ before compiling (default keeps out/ for fast incremental builds)
 #     --update-upstream Pull latest SukiSU-Nova & susfs4ksu (default uses cached verified commits)
-#     --version TAG     Optional suffix for output filenames (e.g. --version v1.4)
+#     --version TAG     Optional suffix for output filenames (e.g. --version v1.5)
 #
 # Environment overrides:
 #   BUILD_ROOT=$HOME/kgki_build   JOBS=$(nproc)   LOCALVERSION=-android14-11-maybe-dirty
@@ -36,7 +33,6 @@ LOCALVERSION="${LOCALVERSION:--android14-11-maybe-dirty}"
 JOBS="${JOBS:-$(nproc)}"
 
 CLEAN_OUT=0
-ENABLE_KPM=1
 ENABLE_DROIDSPACES=1
 ALL_VARIANTS=0
 ENABLE_REPACK=1
@@ -47,17 +43,16 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --all-variants) ALL_VARIANTS=1 ;;
     --no-droidspaces) ENABLE_DROIDSPACES=0 ;;
-    --no-kpm) ENABLE_KPM=0 ;;
     --no-repack) ENABLE_REPACK=0 ;;
     --clean-out) CLEAN_OUT=1 ;;
     --update-upstream) UPDATE_UPSTREAM=1 ;;
     --version)
       shift
       VERSION_TAG="${1:-}"
-      [ -n "$VERSION_TAG" ] || { echo "[ERROR] --version requires a tag (e.g. v1.4)" >&2; exit 1; }
+      [ -n "$VERSION_TAG" ] || { echo "[ERROR] --version requires a tag (e.g. v1.5)" >&2; exit 1; }
       ;;
     -h|--help)
-      sed -n '2,23p' "$0"
+      sed -n '2,18p' "$0"
       exit 0
       ;;
     *)
@@ -108,7 +103,7 @@ elif [ "$UPDATE_UPSTREAM" -eq 1 ]; then
   git -C "$SUSFS_DIR" pull --ff-only
 fi
 
-if [ "$ENABLE_KPM" -eq 1 ] && { [ ! -x "$KPM_DIR/kptools-linux" ] || [ ! -s "$KPM_DIR/kpimg" ]; }; then
+if [ ! -x "$KPM_DIR/kptools-linux" ] || [ ! -s "$KPM_DIR/kpimg" ]; then
   log "Downloading SukiSU-Nova KPM ABI v2 tools -> $KPM_DIR"
   mkdir -p "$KPM_DIR"
   curl -fsSL "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kptools-linux" -o "$KPM_DIR/kptools-linux"
@@ -140,12 +135,10 @@ build_track() {
   local with_ds="$1"   # 1 = Droidspaces track, 0 = base track
   local do_clean="$2"
   local track_label="base"
-  local kpm_variant="KPM"
-  local nokpm_variant="noKPM"
+  local variant="KPM"
   if [ "$with_ds" -eq 1 ]; then
     track_label="Droidspaces"
-    kpm_variant="Droidspaces-KPM"
-    nokpm_variant="Droidspaces"
+    variant="Droidspaces-KPM"
   fi
   local ver_suffix=""
   if [ -n "$VERSION_TAG" ]; then
@@ -296,48 +289,34 @@ print("FULL 696-MODULE ZERO-DRIFT GATE PASSED!")
 PYEOF
   fi
 
-  local img_nokpm="$DIST_DIR/Image-${nokpm_variant}${ver_suffix}"
-  local img_kpm="$DIST_DIR/Image-${kpm_variant}${ver_suffix}"
-  cp "$KERNEL_DIR/out/arch/arm64/boot/Image" "$img_nokpm"
+  local img_out="$DIST_DIR/Image-${variant}${ver_suffix}"
   cp "$KERNEL_DIR/out/Module.symvers" "$DIST_DIR/Module.symvers-${track_label}${ver_suffix}"
   cp "$KERNEL_DIR/out/.config" "$DIST_DIR/kernel.config-${track_label}${ver_suffix}"
 
-  if [ "$ENABLE_KPM" -eq 1 ]; then
-    log "Injecting SukiSU-Nova KPM ABI v2 -> $(basename "$img_kpm")"
-    local skey
-    skey="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
-    "$KPM_DIR/kptools-linux" -p \
-      -i "$img_nokpm" \
-      -k "$KPM_DIR/kpimg" \
-      -o "$img_kpm" \
-      -s "$skey"
-    test -s "$img_kpm"
-    "$KPM_DIR/kptools-linux" -l -i "$img_kpm"
-  fi
+  log "Injecting SukiSU-Nova KPM ABI v2 -> $(basename "$img_out")"
+  local skey
+  skey="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+  "$KPM_DIR/kptools-linux" -p \
+    -i "$KERNEL_DIR/out/arch/arm64/boot/Image" \
+    -k "$KPM_DIR/kpimg" \
+    -o "$img_out" \
+    -s "$skey"
+  test -s "$img_out"
+  "$KPM_DIR/kptools-linux" -l -i "$img_out"
 
   if [ "$ENABLE_REPACK" -eq 1 ] && [ -f "$STOCK_BOOT" ]; then
-    log "Repacking 96MB AVB0 boot images (${track_label})"
-    local boot_nokpm="$DIST_DIR/boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-${nokpm_variant}${ver_suffix}.img"
-    local boot_kpm="$DIST_DIR/boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-${kpm_variant}${ver_suffix}.img"
-    if [ "$ENABLE_KPM" -eq 1 ]; then
-      python3 "$REPO_DIR/scripts/repack_boot_v4.py" \
-        --stock-boot "$STOCK_BOOT" \
-        --kernel "$img_kpm" \
-        --out "$boot_kpm" \
-        --with-unsigned-avb
-      GENERATED_BOOTS+=("$(basename "$boot_kpm")")
-    fi
+    log "Repacking 96MB AVB0 boot image (${variant})"
+    local boot_out="$DIST_DIR/boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-${variant}${ver_suffix}.img"
     python3 "$REPO_DIR/scripts/repack_boot_v4.py" \
       --stock-boot "$STOCK_BOOT" \
-      --kernel "$img_nokpm" \
-      --out "$boot_nokpm" \
+      --kernel "$img_out" \
+      --out "$boot_out" \
       --with-unsigned-avb
-    GENERATED_BOOTS+=("$(basename "$boot_nokpm")")
+    GENERATED_BOOTS+=("$(basename "$boot_out")")
   fi
 }
 
 if [ "$ALL_VARIANTS" -eq 1 ]; then
-  ENABLE_KPM=1
   build_track 1 "$CLEAN_OUT"
   build_track 0 0
 else
