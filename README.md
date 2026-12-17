@@ -14,7 +14,7 @@
 
 ---
 
-## 实机验证状态（v1.4：含 Droidspaces + v1.3.1 原厂对齐修复）
+## 实机验证状态（v1.5：开机提速 + 内存整理/马达防换出 + 日志与 BPF 审计根治）
 
 已在真机 **Meizu 21 Pro (`m2481`) Flyme `12.7.0.0A`** 实机验证核心功能正常运行：
 
@@ -28,6 +28,9 @@
 | 全机驱动与符号审计 | 全机 696 个内核模块 **3,281 / 3,281** 符号源码级零缺失零失配（含 `wait_spam_info` 原生 CRC `0x337267f8`，0 次二进制改写）；开机 472 模块 0 `Unknown symbol` / 0 CRC 失配 / 0 `CFI failure` / 0 `Oops` |
 | kCFI 哈希校验 | **30 / 30** 项 kCFI 类型哈希（15 项核心/uclamp/动态查找前导哈希 + 14 项魅族/vmscan `__traceiter_*` 回调哈希 + 1 项 `binder_ioctl -> wait_spam_info` 间调哈希）100% 匹配 |
 | 原厂温控、内存、SmartSwap 与冻结防骚扰 | 全机魅族私有 vendor hook 彻底零空桩：还原 `sysctl_sched_uclamp_get/set`、全部内存调优 hook（含 MGLRU `shrink_one()` 的 `android_vh_shrink_node_memcgs` 与 `android_vh_tune_scan_type` `char *` 对齐）、Binder 冻结防骚扰 hook 与 `wait_spam_info`，原厂 SmartSwap 默认保留 |
+| 开机提速（`patches/11`） | 拦截高通 cmdline `powersave` 改为开机 `performance`（60s 自动回退 `schedutil` 保底，开机完成后切回原厂 `walt`）并静默 `sucompat` 254 条开机刷屏；真机 `BOOTPROF` `boot_completed` 由 `42.53s` 降至 **`21.59s`**（**-49.2%**） |
+| 内存整理与马达防换出（`patches/12`） | 根治开启高 ZRAM / 内存扩展（SmartSwap）下 `kcompactd0` 活锁（`compact_unevictable_allowed` 默认 `0`、按需唤醒与主动整理指数退避 `32s→256s` 解耦、单 pageblock 节流削减 ~95% `zone->lock` 争抢，实测主动整理迁移成功率 **`99.88%`**、`[kcompactd0]` CPU **`0.0%`**），并常驻保护 `/vendor/bin/*vibrator*` HAL ~1.3 MB 匿名页（实测 **`VmSwap=0 kB`**），消除打字震动延迟与连震 |
+| 运行期日志降噪与 BPF 审计修复（`patches/13`） | 静默同线程组内 Go 运行时 `SIGURG (23)` 触发的 `mz_debug_vendor_hooks` 刷屏（`clash`/`scene-daemon` 运行中 **`0`** 条 `sig 23`）；引入 Linux 上游 `__sys_bpf()` 修复消除 `/system/bin/commtracer` 每秒 ~312 次虚假 `avc: denied { bpf }` 审计风暴（实测 `dmesg`/`logcat` **`0`** 条） |
 | AVB0 & `/data` 解密 | 完整保留原厂 `rollback_index=1696464000` 及 `AvbPropertyDescriptor`（`SPL:0x297A`），Android 14 KeyMint 解密正常无退回 Recovery |
 | 基础硬件 | Wi-Fi、蓝牙、蜂窝网络/通话、相机、触控均实测正常 |
 
@@ -38,7 +41,7 @@
 > 大体积固件、解包镜像、`backup/`、`dist/` 与 `.ko` 均通过 `.gitignore` 排除在 Git 版本控制之外。
 
 - `.github/workflows/build-meizu21pro-gki.yml`：GitHub Actions 一键编译工作流（AOSP `deprecated/android14-6.1-2023-10` + `clang-r487747c` + SukiSU-Nova `builtin` + SUSFS `v2.4.0` + `kptools-linux` + `kpimg` KPM 注入 + Kconfig/kCFI/ABI 三重硬门禁 + AnyKernel3 打包）。
-- `patches/`：在纯净 AOSP `deprecated/android14-6.1-2023-10` 上 100% 零冲突验证的 12 份补丁（**彻底零空桩**）：
+- `patches/`：在纯净 AOSP `deprecated/android14-6.1-2023-10` 上 100% 零冲突验证的 14 份补丁（**彻底零空桩**）：
   - `00-susfs-gki-android14-6.1.25.patch`：SUSFS `v2.4.0` 面向 `6.1.25` 的完整移植补丁（仅修改 `.c`/`Makefile`，保持零 `include/` 改动以避免 KMI 污染）。
   - `01-meizu-filename-refcnt-abi.patch`：复现原厂 `struct filename.refcnt`（`int` → `atomic_t`，无 `__GENKSYMS__` 保护），还原 86 个漂移 CRC。
   - `02-meizu-qcom-hw-exports.patch`：补齐 `scsi_execute_cmd_len`（UFS，`EXPORT_SYMBOL` 对齐原厂）与 `pm_system_irq_wakeup`（Wi-Fi / Glink）。
@@ -50,7 +53,9 @@
   - `08-meizu-binder-spam-hooks.patch`：将 `04` 遗留的最后 2 个 Binder vendor hook（`android_vh_binder_alloc`、`android_vh_binder_ioctl`）升级为精确原厂签名与调用点，并在 `drivers/android/binder.c` 还原真实函数指针 `int (*wait_spam_info)(void __user *ubuf)`（`EXPORT_SYMBOL_GPL` 对齐原厂，源码级原生命中原厂 CRC `0x337267f8`，无需二进制 CRC 改写；全机 11/11 魅族私有 hook 彻底零空桩）。
   - `09-susfs-vfs-inline-fastpath.patch`：针对 `CONFIG_LTO_NONE=y` 无法跨文件内联的问题，在 `fs/namei.c`（7 处路径查找热路径）、`fs/stat.c`、`fs/proc/task_mmu.c` 与 `fs/proc/fd.c` 增加文件内 `static inline` O(1) 位检测前置短路（单条 `tbz` 指令跳过跨 TU 调用、PAC 开销、UID 取模与 `super_block` 解引用，保持零 `include/` 改动）。
   - `10-droidspaces-sysvipc-kabi.patch`：Droidspaces GKI kABI 补丁，将 `CONFIG_SYSVIPC=y` 所需的 `struct sysv_sem`（8B）与 `struct sysv_shm`（16B）移入 `struct task_struct` 末尾空闲槽位 `ANDROID_KABI_RESERVE(6..8)`，在不偏移任何 KMI CRC 的前提下完整启用 `SYSVIPC`、`POSIX_MQUEUE`、`PID_NS`、`IPC_NS`、`USER_NS`、`DEVTMPFS`、IPv6 NAT、Macvlan 与 IPSet。
-  - `11-boot-cpufreq-boost.patch`：开机启动加速补丁（全变体默认合入），在 `drivers/cpufreq/cpufreq.c` 拦截高通 cmdline 的 `cpufreq.default_governor=powersave`（原厂从 `4.3s` 一直锁死最低频至 `boot_completed=1`）改用开机 `performance` 满频启动，并附带 `60s` 内核级自动回退 `schedutil` 保底（正常开机与关机充电仍由高通原厂脚本切回 `walt`）；零 `include/` 改动、零 KMI 漂移。构建脚本同步将 `SukiSU-Nova` `sucompat.c` 开机 235 条 `pr_info` 降级为 `pr_debug`。
+  - `11-boot-cpufreq-boost.patch`：开机启动加速补丁（全变体默认合入），在 `drivers/cpufreq/cpufreq.c` 拦截高通 cmdline 的 `cpufreq.default_governor=powersave`（原厂从 `4.3s` 一直锁死最低频至 `boot_completed=1`）改用开机 `performance` 满频启动，并附带 `60s` 内核级自动回退 `schedutil` 保底（正常开机与关机充电仍由高通原厂脚本切回 `walt`）；零 `include/` 改动、零 KMI 漂移。构建脚本同步将 `SukiSU-Nova` `sucompat.c` 开机 254 条 `pr_info` 降级为 `pr_debug`。
+  - `12-mm-compaction-and-haptic-swap-opt.patch`：内存整理活锁根治与马达 HAL 防换出补丁（全变体默认合入，零 `include/` 改动、零新增导出、零 KMI 漂移）：在 `mm/compaction.c` 中将 `sysctl_compact_unevictable_allowed` 默认置 `0`（保留 sysctl 可写与 CMA `ISOLATE_UNEVICTABLE`）、解耦 `kcompactd()` 主动整理退避计时器与按需唤醒并加入无进展指数退避（`32s→64s→128s→256s`）、在 `__compact_finished()` 按 512 页（2 MB pageblock）节流 `fragmentation_score_zone()` 削减 ~95% `zone->lock` 关中断锁争抢；在 `fs/exec.c` / `mm/mmap.c` / `mm/rmap.c` 中以单个 `__read_mostly` 指针常驻保护 `/vendor/bin/*vibrator*` HAL 私有匿名页（~1.3 MB，尊重 `TTU_IGNORE_MLOCK | TTU_HWPOISON`），解决高 ZRAM / 内存扩展下打字震动延迟与连震。
+  - `13-silence-sigurg-and-bpf-audit-spam.patch`：运行期日志降噪与虚假 BPF 审计风暴修复补丁（全变体默认合入，零 `include/` 改动、零权限放宽、零 KMI 漂移）：在 `kernel/signal.c` 仅对同线程组内（`same_thread_group(current, p)`）发送的 `SIGURG (23)` 跳过 `trace_android_vh_do_send_sig_info()`（保留跨进程与其他全部信号追踪），消除 Go 进程（`clash`/`scene-daemon` 等）触发的 `mz_debug_vendor_hooks` 刷屏；在 `kernel/bpf/syscall.c` 引入 Linux 上游 `__sys_bpf()` 修复，将 `bpf_capable()` 移入 `(cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD)` 并前置 `sysctl_unprivileged_bpf_disabled` 短路，彻底终结 `/system/bin/commtracer` 引发的每秒 ~312 次虚假 `avc: denied { bpf }` 审计风暴。
 - `modules/mz21pro_haptic_f0_fix/`：个人可选零挂载 KSU 模块，用于在原厂 `haptic_aac.ko` 延迟加载通用固件覆写 130 Hz 后自动恢复本机 `private` 分区的出厂 LRA F0 校准值（仅收录于仓库自用，不随 Release 分发）。
 - `modules/A-FLYme_Battery_Status/`：个人自用修复版 KSU 模块（基于 `AieXile` 的 `A-FLYme电池健康度`），修复 `meizu21Pro` 大小写不匹配导致售后健康度显示 `N/A`、修正 `BA481` 容量基准对齐原厂 `mz_chg_interface.ko` 官方 SOH 口径，并修复 SukiSU/KSU 下 `busybox crond` 整点定时刷新（仅收录于仓库自用，不随 Release 分发）。
 - `configs/`：

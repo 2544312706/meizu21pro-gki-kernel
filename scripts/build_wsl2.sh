@@ -154,6 +154,9 @@ build_track() {
   git reset --hard HEAD
   git clean -fd -e out -e 'out/**'
 
+  if [ -d "$KERNEL_DIR/KernelSU" ] && [ ! -L "$KERNEL_DIR/KernelSU" ]; then
+    rm -rf "$KERNEL_DIR/KernelSU"
+  fi
   ln -sfn "$SUKISU_DIR" "$KERNEL_DIR/KernelSU"
   ln -sfn ../KernelSU/kernel drivers/kernelsu
   grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile

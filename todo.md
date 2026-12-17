@@ -36,19 +36,19 @@
 
 ---
 
-## 开机启动时间优化（已编译通过全套四道门禁，待实机刷入测速）
+## 开机启动时间优化（v1.5 已实机刷入验收通过）
 
 - **全链路基线剖析（常规重启 `41.10s` 动画结束 / `42.53s` `boot_completed`）**：
   - 根因定位：高通 cmdline 固定传入 `cpufreq.default_governor=powersave`，导致从 `4.29s` `qcom_cpufreq_hw.ko` 加载直至 `42.45s` `sys.boot_completed=1` 触发 `init.kernel.post_boot-pineapple.sh` 切回 `walt` 前，全部 8 核持续锁定在最低频（365/499/499/480 MHz），整体放大驱动加载、`mount_all`、`post-fs-data`、Zygote/SystemServer 与 SystemUI 首帧渲染耗时；另发现 `SukiSU-Nova` `sucompat.c` 开机同步刷屏 235 条 `pr_info`。
 - **已落地优化**：
   - [x] 新增 `patches/11-boot-cpufreq-boost.patch`（全变体合入）：仅修改 `drivers/cpufreq/cpufreq.c`，将 cmdline `powersave` 覆写为开机 `performance` 并配 `60s` oneshot `delayed_work` 自动回退 `schedutil` 保底（零 `include/` 改动、零 KMI 漂移）。
-  - [x] `scripts/build_wsl2.sh` & `.github/workflows/build-meizu21pro-gki.yml`：接入 `patches/11-boot-cpufreq-boost.patch`，并在集成 `SukiSU-Nova` 时将 `sucompat.c` 高频开机 `pr_info` 静默为 `pr_debug`（保持上游缓存仓更新无冲突且保护增量时间戳）。
-  - [x] 编译与门禁验收：无 Droidspaces（含 KPM）版已通过 39/39 Kconfig、30/30 kCFI、14,692/14,692 `__kcrctab`（0 改写）、全机 696 模块 3,281/3,281 零漂移与 `inspect_firmware.py` AVB0 SPL `0x297A` 复核。
-  - [ ] 待实机刷入对比优化前后 `BOOTPROF` / `boot_progress_*` 耗时。
+  - [x] `scripts/build_wsl2.sh` & `.github/workflows/build-meizu21pro-gki.yml`：接入 `patches/11-boot-cpufreq-boost.patch`，并在集成 `SukiSU-Nova` 时将 `sucompat.c` 高频开机 `pr_info` 静默为 `pr_debug`（同步修复本地残留 `KernelSU` 实体目录导致 `ln -sfn` 未覆盖的问题，保护增量时间戳且无上游冲突）。
+  - [x] 编译与门禁验收：双变体（`Droidspaces-KPM-v1.5` / `KPM-v1.5`）均已通过 54/39 项 Kconfig、30/30 kCFI、`__kcrctab` 0 改写、全机 696 模块 3,281/3,281 零漂移与 96 MB `AVB0` 头部复核。
+  - [x] **真机实测验收通过（`KPM-v1.5` 刷入 `boot_b`）**：`BOOTPROF` `INIT:boot_completed` 由基线 `42.53s` 降至 **`21.59s`**（提速 **`20.94s` / `-49.2%`**），开机完成后四簇自动切回 `walt`，`sucompat` 开机 `pr_info` 刷屏归 **`0`**。
 
 ---
 
-## Swap / ZRAM / 内存扩展 `kcompactd0` 高负载与震动延迟根治（已编译通过全套四道门禁，待实机刷入验收）
+## Swap / ZRAM / 内存扩展 `kcompactd0` 高负载与震动延迟根治（v1.5 已实机刷入验收通过）
 
 - **全链路根因定位（真机 ftrace + `/proc/kpageflags` + 原厂 `stock_Image` / 魅族 `.ko` 反汇编 + A/B 实测）**：
   1. **`kcompactd0` CPU 飙升至 ~39% 的三重活锁**：
@@ -62,12 +62,12 @@
     - `mm/compaction.c`：默认 `sysctl_compact_unevictable_allowed = 0`（保留 sysctl 与 CMA `ISOLATE_UNEVICTABLE`）；在 `kcompactd()` 中将主动整理退避计时器与按需 `wakeup_kcompactd()` 彻底解耦并加入指数退避（`32s → 64s → 128s → 256s`）；在 `__compact_finished()` 中仅当累计有效迁移满 1 个 2 MB pageblock（512 页）时才重算 `fragmentation_score_zone()`，削减 ~95% `zone->lock` 关中断抢锁。
     - `mm/rmap.c` / `fs/exec.c` / `mm/mmap.c`：通过单个 `__read_mostly` 指针追踪 `/vendor/bin/*vibrator*` HAL 的实时 `mm_struct`（`exit_mmap` 自动清零），在 `folio_referenced_one()` 与 `try_to_unmap_one()` 拦截其匿名页换出（仅常驻 ~1.3 MB，兼容 MGLRU / 传统 LRU / SmartSwap，尊重 `TTU_IGNORE_MLOCK` 与 `TTU_HWPOISON`）。
   - [x] `scripts/build_wsl2.sh` & `.github/workflows/build-meizu21pro-gki.yml`：全变体接入 `patches/12-mm-compaction-and-haptic-swap-opt.patch`。
-  - [x] 编译与门禁验收：无 Droidspaces（含 KPM）版（已含 `patches/11` + `patches/12`）已通过 39/39 Kconfig、30/30 kCFI、14,692/14,692 `__kcrctab`（0 改写）、全机 696 模块 3,281/3,281 零漂移与 96 MB AVB0 镜像核验。
-  - [ ] 待实机刷入并开启内存扩展（SmartSwap）对比验证 `kcompactd0` CPU 占用、`pgmigrate_fail`、`vibrator.service` `VmSwap` 与打字震动跟手度。
+  - [x] 编译与门禁验收：双变体（`Droidspaces-KPM-v1.5` / `KPM-v1.5`）均已通过 54/39 项 Kconfig、30/30 kCFI、`__kcrctab` 0 改写、全机 696 模块 3,281/3,281 零漂移与 96 MB AVB0 镜像核验。
+  - [x] **真机实测验收通过（`KPM-v1.5` 刷入 `boot_b`）**：`/proc/sys/vm/compact_unevictable_allowed=0`，实测触发一轮主动整理迁移 `+54,221` 页仅失败 `64` 页（成功率 **`99.88%`**），日常启动态 `pgmigrate_success=23,972` / `pgmigrate_fail=1`、`[kcompactd0]` CPU **`0.0%`**，`vendor.qti.hardware.vibrator.service` 私有匿名页常驻（`RssAnon=1,368 kB`、**`VmSwap=0 kB`**）。
 
 ---
 
-## 运行期刷屏与 SELinux BPF 审计风暴修复（已编译通过全套四道门禁，待实机刷入验收）
+## 运行期刷屏与 SELinux BPF 审计风暴修复（v1.5 已实机刷入验收通过）
 
 - **问题根因**：
   1. **Go 进程 `SIGURG (sig 23)` 刷屏**：`mz_debug_vendor_hooks.ko` 监听 `android_vh_do_send_sig_info` 并打印未屏蔽信号，未过滤 Go 运行时每 ~10 ms 异步抢占发送的同进程 `SIGURG (23)`，导致 `clash` / `scene-daemon` 等 Go 进程占据实时 `dmesg` 近 30% 行数并引入额外热路径 `printk` 开销。
@@ -77,7 +77,7 @@
     - `kernel/signal.c`：仅对同线程组内（`same_thread_group(current, p)`）发送的 `SIGURG` 跳过 `trace_android_vh_do_send_sig_info()`，跨进程与所有其他信号保持 100% 追踪。
     - `kernel/bpf/syscall.c`（Linux 上游修复）：将 `bpf_capable()` 移入 `(cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD)` 条件内部并前置 `sysctl_unprivileged_bpf_disabled` 短路，保持权限检查 100% 等价的同时彻底消除虚假 `CAP_BPF` SELinux 审计风暴。
   - [x] `scripts/build_wsl2.sh` & `.github/workflows/build-meizu21pro-gki.yml`：全变体接入 `patches/13-silence-sigurg-and-bpf-audit-spam.patch`。
-  - [ ] 待实机刷入复核 `dmesg` 零 `sig 23` 刷屏、`audit_lost` 增速归零与 `logd` CPU 回落。
+  - [x] **真机实测验收通过（`KPM-v1.5` 刷入 `boot_b`）**：`clash` 与 `scene-daemon` 运行期间 `dmesg` `sig 23` 刷屏 **`0`** 条；`/system/bin/commtracer` 运行期间 `dmesg` 与 `logcat` `avc: denied { bpf }` 与 `commtracer` 审计均归 **`0`**，5 秒窗口 `delta_bpf=0`。
 
 ---
 
