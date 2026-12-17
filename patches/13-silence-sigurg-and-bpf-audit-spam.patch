@@ -1,0 +1,75 @@
+From: KernelGKI <kernelgki@local>
+Subject: [PATCH 13/13] kernel: silence intra-process SIGURG hook spam and spurious BPF CAP_BPF audits
+
+1. kernel/signal.c:
+   - Skip trace_android_vh_do_send_sig_info() only when sending SIGURG (23)
+     within the same thread group (Go runtime async goroutine preemption in
+     clash / scene-daemon / etc.). Stock mz_debug_vendor_hooks.ko prints every
+     unfiltered signal <= 31 via pr_info(), flooding ~30% of dmesg while
+     adding unnecessary printk overhead on the signal hotpath. Cross-process
+     signals and all fatal/lifecycle signals remain 100% traced.
+
+2. kernel/bpf/syscall.c (upstream fix for Linux 6.1.25):
+   - In __sys_bpf(), move the bpf_capable() check inside the
+     (cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD) guard and short-circuit
+     on sysctl_unprivileged_bpf_disabled. Previously, bpf_capable() ran
+     unconditionally on every BPF_MAP_LOOKUP_ELEM / GET_NEXT_KEY / DELETE_ELEM
+     even though its result was discarded for those commands, causing Flyme's
+     /system/bin/commtracer (gpuservice domain) to emit ~312 spurious
+     `avc: denied { bpf }` audits/sec (~39M lost audits / 2 days, burning
+     ~1h CPU in logd) with zero security benefit. Preserves identical
+     permission enforcement without relaxing any SELinux policy.
+
+Zero include/ struct layout changes, zero new exported symbols, zero KMI drift.
+
+---
+diff --git a/kernel/bpf/syscall.c b/kernel/bpf/syscall.c
+--- a/kernel/bpf/syscall.c
++++ b/kernel/bpf/syscall.c
+@@ -4920,11 +4920,8 @@ out_prog_put:
+ static int __sys_bpf(int cmd, bpfptr_t uattr, unsigned int size)
+ {
+ 	union bpf_attr attr;
+-	bool capable;
+ 	int err;
+ 
+-	capable = bpf_capable() || !sysctl_unprivileged_bpf_disabled;
+-
+ 	/* Intent here is for unprivileged_bpf_disabled to block key object
+ 	 * creation commands for unprivileged users; other actions depend
+ 	 * of fd availability and access to bpffs, so are dependent on
+@@ -4932,9 +4929,13 @@ static int __sys_bpf(int cmd, bpfptr_t u
+ 	 * operations such as load and map create, so even with unprivileged
+ 	 * BPF disabled, capability checks are still carried out for these
+ 	 * and other operations.
++	 *
++	 * Only evaluate bpf_capable() when cmd actually requires it so
++	 * legitimate map lookup/iterate/delete callers (e.g. commtracer)
++	 * do not trigger millions of spurious CAP_BPF SELinux AVC denials.
+ 	 */
+-	if (!capable &&
+-	    (cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD))
++	if ((cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD) &&
++	    sysctl_unprivileged_bpf_disabled && !bpf_capable())
+ 		return -EPERM;
+ 
+ 	err = bpf_check_uarg_tail_zero(uattr, sizeof(attr), size);
+diff --git a/kernel/signal.c b/kernel/signal.c
+--- a/kernel/signal.c
++++ b/kernel/signal.c
+@@ -1300,7 +1300,14 @@ int do_send_sig_info(int sig, struct ker
+ {
+ 	unsigned long flags;
+ 	int ret = -ESRCH;
+-	trace_android_vh_do_send_sig_info(sig, current, p);
++	/*
++	 * Go runtime (e.g. clash, scene-daemon) sends intra-process SIGURG
++	 * every ~10ms for goroutine preemption; mz_debug_vendor_hooks logs
++	 * every signal <= 31 except a fixed mask, flooding dmesg (~30% of
++	 * ring buffer). Skip the debug hook only for intra-process SIGURG.
++	 */
++	if (!(sig == SIGURG && same_thread_group(current, p)))
++		trace_android_vh_do_send_sig_info(sig, current, p);
+ 	if (lock_task_sighand(p, &flags)) {
+ 		ret = send_signal_locked(sig, info, p, type);
+ 		unlock_task_sighand(p, &flags);

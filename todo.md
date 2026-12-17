@@ -67,6 +67,20 @@
 
 ---
 
+## 运行期刷屏与 SELinux BPF 审计风暴修复（已编译通过全套四道门禁，待实机刷入验收）
+
+- **问题根因**：
+  1. **Go 进程 `SIGURG (sig 23)` 刷屏**：`mz_debug_vendor_hooks.ko` 监听 `android_vh_do_send_sig_info` 并打印未屏蔽信号，未过滤 Go 运行时每 ~10 ms 异步抢占发送的同进程 `SIGURG (23)`，导致 `clash` / `scene-daemon` 等 Go 进程占据实时 `dmesg` 近 30% 行数并引入额外热路径 `printk` 开销。
+  2. **`/system/bin/commtracer` 引发 3,960 万次虚假 `avc: denied { bpf }` 审计风暴**：Linux 6.1.25 `kernel/bpf/syscall.c` 的 `__sys_bpf()` 在校验 `cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD` 之前就无条件调用 `bpf_capable()`，导致 Flyme `/system/bin/commtracer`（`gpuservice` 域，无 `capability2 { bpf }`）在每次执行合法的 `BPF_MAP_LOOKUP_ELEM` / `GET_NEXT_KEY` / `DELETE_ELEM` 时均触发一次无意义的 `CAP_BPF` 拒绝审计（实测约 **312 次/秒**、2 天丢弃 `3,900 万+` 条审计、将 `logd` 拖至近 1 小时 CPU）。
+- **已落地优化**：
+  - [x] 新增 `patches/13-silence-sigurg-and-bpf-audit-spam.patch`（全变体合入，零 `include/` 改动、零权限放宽、零 KMI 漂移）：
+    - `kernel/signal.c`：仅对同线程组内（`same_thread_group(current, p)`）发送的 `SIGURG` 跳过 `trace_android_vh_do_send_sig_info()`，跨进程与所有其他信号保持 100% 追踪。
+    - `kernel/bpf/syscall.c`（Linux 上游修复）：将 `bpf_capable()` 移入 `(cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD)` 条件内部并前置 `sysctl_unprivileged_bpf_disabled` 短路，保持权限检查 100% 等价的同时彻底消除虚假 `CAP_BPF` SELinux 审计风暴。
+  - [x] `scripts/build_wsl2.sh` & `.github/workflows/build-meizu21pro-gki.yml`：全变体接入 `patches/13-silence-sigurg-and-bpf-audit-spam.patch`。
+  - [ ] 待实机刷入复核 `dmesg` 零 `sig 23` 刷屏、`audit_lost` 增速归零与 `logd` CPU 回落。
+
+---
+
 ## 已实机刷入验证（v1.4：v1.3.1 原厂对齐修复 + Droidspaces + WSL2 本地流水线）
 
 - [x] **本地 WSL2（32 核）编译与真机刷入验收通过（满血版 `Droidspaces+KPM` 已刷入 `boot_b`）**：
