@@ -40,7 +40,8 @@
 
 > 大体积固件、解包镜像、`backup/`、`dist/` 与 `.ko` 均通过 `.gitignore` 排除在 Git 版本控制之外。
 
-- `.github/workflows/build-meizu21pro-gki.yml`：GitHub Actions 一键编译工作流（AOSP `deprecated/android14-6.1-2023-10` + `clang-r487747c` + SukiSU-Nova `builtin` + SUSFS `v2.4.0` + `kptools-linux` + `kpimg` KPM 注入 + Kconfig/kCFI/ABI 三重硬门禁 + AnyKernel3 打包）。
+- `.github/workflows/build-meizu21pro-gki.yml`：GitHub Actions 可复用单变体编译工作流（AOSP `deprecated/android14-6.1-2023-10` + `clang-r487747c` + SukiSU-Nova `builtin` + SUSFS + `kptools-linux` + `kpimg` KPM 注入 + Kconfig/30 项 kCFI/全机 696 模块 3,281 符号零漂移/AVB0 SPL `0x297A` 五道硬门禁 + 96 MB `boot.img` & `AnyKernel3` 打包）。
+- `.github/workflows/auto-release-stable.yml`：GitHub Actions 稳定版自动跟进流水线（每日定时巡检上游 SukiSU-Nova 正式稳定版与 `builtin` 分支同步状态，自动跳过 `prerelease`/`manager-ci`；检测到新稳定版且内核源码已同步时并行编译双变体，五道硬门禁全绿后自动更新状态并发布公开 `Latest` Release，任一门禁失败则阻断发布并自动提 Issue 告警）。
 - `patches/`：在纯净 AOSP `deprecated/android14-6.1-2023-10` 上 100% 零冲突验证的 14 份补丁（**彻底零空桩**）：
   - `00-susfs-gki-android14-6.1.25.patch`：SUSFS `v2.4.0` 面向 `6.1.25` 的完整移植补丁（仅修改 `.c`/`Makefile`，保持零 `include/` 改动以避免 KMI 污染）。
   - `01-meizu-filename-refcnt-abi.patch`：复现原厂 `struct filename.refcnt`（`int` → `atomic_t`，无 `__GENKSYMS__` 保护），还原 86 个漂移 CRC。
@@ -61,15 +62,20 @@
 - `configs/`：
   - `meizu21pro-smartswap-sukisu.fragment`：基础 Kconfig 碎片（SukiSU-Nova + SUSFS + KPM + 原厂对齐，保留原厂 SmartSwap）。
   - `droidspaces.fragment`：Droidspaces（GKI kABI-safe）可选 Kconfig 碎片（与 `patches/10-droidspaces-sysvipc-kabi.patch` 配对）。
-- `specs/meizu21pro-12.7.0.0A-abi-baseline.json`：Flyme `12.7.0.0A` 全机 696 模块 3,281 符号的机器可校验 ABI 黄金基线。
+- `specs/`：
+  - `meizu21pro-12.7.0.0A-abi-baseline.json`：Flyme `12.7.0.0A` 差异符号与核心 KMI 哨兵契约基线。
+  - `meizu21pro-12.7.0.0A-full-symvers.json`：全机 696 个 `.ko` 模块导入的全部 3,281 个 `vmlinux` 符号 CRC 基线（用于云端 CI 执行与本地等价的 3,281 符号零漂移硬门禁）。
+  - `meizu21pro-12.7.0.0A-boot-v4-template.json`：3.2 KB 极简原厂 Boot Header v4 + `AVB0`（`rollback_index=1696464000` / `SPL:0x297A`）元数据模板（不含任何内核二进制，使云端 CI 可重打包出与本地全量 `output/boot.img` 逐字节一致的 96 MB `boot-*.img`）。
+  - `upstream-release-state.json`：记录当前已发布的上游 SukiSU-Nova 稳定版 Tag、`builtin` SHA 与 UAPI 版本，供自动构建流水线判重。
 - `scripts/`：
   - `erofs_reader.py`：纯 Python EROFS 只读解包库。
   - `inspect_firmware.py`：解析全量包元数据、`boot.img` / `init_boot.img`（Header v4 + IKCONFIG）及 `vbmeta*.img`。
-  - `audit_abi.py`：全量审计 `vendor_boot` / `vendor_dlkm` / `system_dlkm` 符号或校验 `Module.symvers`（支持 `--require-smartswap`）。
+  - `audit_abi.py`：全量审计 `vendor_boot` / `vendor_dlkm` / `system_dlkm` 符号或校验 `Module.symvers`（支持 `--require-smartswap` 与 `--full-symvers` 全量 3,281 符号零漂移门禁）。
   - `diff_btf.py`：从 `boot.img` 内嵌 BTF 比对 AOSP STG 结构体。
   - `verify_kconfig.py`：编译前强制校验 `.config` 不变量（基础 **39 项**；传 `--with-droidspaces` 扩展至 **54 项**，含 Droidspaces kABI-safe 必选项与 `CFS_BANDWIDTH=n`/`CGROUP_PIDS=n`/`BRIDGE_NETFILTER=n`/`DEVTMPFS_MOUNT=n` 禁忌守卫）。
   - `align_crc_and_verify_kcfi.py`：校验 **30 项** kCFI 哈希（15 项核心/uclamp/动态查找函数前导哈希 + 14 项魅族/vmscan `__traceiter_*` 回调哈希 + 1 项 `binder_ioctl -> wait_spam_info` 间调校验），并自检 `__kcrctab` 全表 CRC 与 `wait_spam_info` (`0x337267f8`)。
-  - `repack_boot_v4.py`：纯 Python 重打包原厂 `boot.img`（Header v4）；`--with-unsigned-avb` 自动保留原厂 `AVB0` `rollback_index` 与全部 `AvbPropertyDescriptor` 并重算 SHA-256 Hash Descriptor。
+  - `repack_boot_v4.py`：纯 Python 重打包原厂 `boot.img`（Header v4）；支持 `--stock-boot` 与云端 `--boot-template`（`--export-template` 导出、`--verify-boot` 执行 Gate 5 `AVB0` SPL 与 SHA-256 自检），`--with-unsigned-avb` 保留原厂 `AVB0` `rollback_index` 与全部 `AvbPropertyDescriptor`。
+  - `check_upstream_stable.py`：上游 SukiSU-Nova 正式稳定版监测脚本（过滤 `prerelease`/`manager-ci`，要求稳定版 Tag 与 `builtin` 分支 SHA 同步推进后才触发自动构建）。
   - `build_wsl2.sh`：本地 WSL2 一键加速编译流水线（复用 `~/kgki_build` 缓存与增量 `out/`，32 核单轨实测约 **3 分 13 秒**；支持 `--all-variants` 一键编齐全部 2 个 Release 变体并生成 `SHA256SUMS.txt`，默认全变体均注入 KPM，全自动执行 Kconfig + 30 项 kCFI + 全机 696 模块 3,281 符号零漂移门禁 + KPM 注入 + 96MB AVB0 重打包）。
 - `llmdoc/`：由 `@tokenroll/llmdoc` V3 管理的持久化架构、ABI/kCFI/AVB0 契约与编译刷机指南知识库。
 
@@ -118,9 +124,13 @@ bash scripts/build_wsl2.sh                                # 编含 Droidspaces �
 bash scripts/build_wsl2.sh --no-droidspaces               # 编无 Droidspaces 标准版（KPM）
 bash scripts/build_wsl2.sh --all-variants --version v1.5  # 一键编齐全部 2 个 Release 变体 + SHA256SUMS.txt
 
-# 方式 B：在 GitHub Actions 手动触发 Build Meizu 21 Pro GKI（均内置 KPM，仅可选 enable_droidspaces），下载产物 Image 后本地重打包
+# 方式 B：GitHub Actions 自动构建或手动触发
+# - 自动巡检：Auto-Build & Publish Release on SukiSU-Nova Stable Update 每日定时检测上游新稳定版，
+#   检测到新稳定版且 builtin 分支同步后自动并行构建双变体并发布含 96MB AVB0 boot.img 的 Latest Release
+# - 手动单变体：触发 Build Meizu 21 Pro GKI，产物已直接包含经 Gate 5 校验的 96MB AVB0 boot.img、Image 与 AnyKernel3.zip
+# 若需本地用裸 Image 重打包（支持 --stock-boot 或轻量 --boot-template）：
 python scripts/repack_boot_v4.py \
-  --stock-boot output/boot.img \
+  --boot-template specs/meizu21pro-12.7.0.0A-boot-v4-template.json \
   --kernel path/to/Image \
   --out boot-sukisu-nova-avb.img \
   --with-unsigned-avb

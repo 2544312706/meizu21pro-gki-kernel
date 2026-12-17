@@ -1,0 +1,267 @@
+name: Auto-Build & Publish Release on SukiSU-Nova Stable Update
+
+on:
+  schedule:
+    # Twice daily at 02:00 & 14:00 UTC (10:00 & 22:00 CST)
+    - cron: "0 2,14 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only check upstream stable version & print decision without compiling/releasing"
+        type: boolean
+        default: false
+      force_build:
+        description: "Force dual-variant build and publish even if upstream tag/SHA is unchanged"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Optional explicit release tag (leave empty to auto-increment e.g. v1.6)"
+        required: false
+        default: ""
+
+concurrency:
+  group: auto-release-stable
+  cancel-in-progress: false
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.probe.outputs.should_build }}
+      run_build: ${{ steps.probe.outputs.run_build }}
+      reason: ${{ steps.probe.outputs.reason }}
+      release_tag: ${{ steps.probe.outputs.release_tag }}
+      sukisu_source: ${{ steps.probe.outputs.sukisu_source }}
+      sukisu_tag: ${{ steps.probe.outputs.sukisu_tag }}
+      sukisu_repo: ${{ steps.probe.outputs.sukisu_repo }}
+      sukisu_branch: ${{ steps.probe.outputs.sukisu_branch }}
+      sukisu_sha: ${{ steps.probe.outputs.sukisu_sha }}
+      sukisu_short_sha: ${{ steps.probe.outputs.sukisu_short_sha }}
+      sukisu_uapi: ${{ steps.probe.outputs.sukisu_uapi }}
+      susfs_sha: ${{ steps.probe.outputs.susfs_sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Probe upstream SukiSU-Nova stable releases
+        id: probe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ARGS=(--state specs/upstream-release-state.json --repo "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT")
+          if [ "${{ inputs.force_build }}" = "true" ]; then
+            ARGS+=(--force-build)
+          fi
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            ARGS+=(--release-tag "${{ inputs.release_tag }}")
+          fi
+          python3 scripts/check_upstream_stable.py "${ARGS[@]}"
+
+      - name: Write check summary
+        run: |
+          {
+            echo "### Upstream SukiSU-Nova Stable Check"
+            echo ""
+            echo "- **Decision**: \`should_build=${{ steps.probe.outputs.should_build }}\`, \`run_build=${{ steps.probe.outputs.run_build }}\`"
+            echo "- **Reason**: ${{ steps.probe.outputs.reason }}"
+            echo "- **Latest Stable**: \`${{ steps.probe.outputs.sukisu_tag }}\` (\`${{ steps.probe.outputs.sukisu_source }}\`, UAPI \`${{ steps.probe.outputs.sukisu_uapi }}\`, \`builtin\` \`${{ steps.probe.outputs.sukisu_short_sha }}\`)"
+            echo "- **Next Release Tag**: \`${{ steps.probe.outputs.release_tag }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-droidspaces:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.run_build == 'true'
+    uses: ./.github/workflows/build-meizu21pro-gki.yml
+    with:
+      enable_droidspaces: true
+      version_tag: ${{ needs.check-upstream.outputs.release_tag }}
+      sukisu_repo: ${{ needs.check-upstream.outputs.sukisu_repo }}
+      sukisu_branch: ${{ needs.check-upstream.outputs.sukisu_branch }}
+      sukisu_ref: ${{ needs.check-upstream.outputs.sukisu_sha }}
+      artifact_name: release-Droidspaces-KPM
+
+  build-base:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.run_build == 'true'
+    uses: ./.github/workflows/build-meizu21pro-gki.yml
+    with:
+      enable_droidspaces: false
+      version_tag: ${{ needs.check-upstream.outputs.release_tag }}
+      sukisu_repo: ${{ needs.check-upstream.outputs.sukisu_repo }}
+      sukisu_branch: ${{ needs.check-upstream.outputs.sukisu_branch }}
+      sukisu_ref: ${{ needs.check-upstream.outputs.sukisu_sha }}
+      artifact_name: release-KPM
+
+  publish-release:
+    needs: [check-upstream, build-droidspaces, build-base]
+    if: needs.check-upstream.outputs.run_build == 'true'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download verified dual-variant artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Re-verify both 96MB AVB0 boot images & generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          DS_BOOT="${{ needs.build-droidspaces.outputs.boot_filename }}"
+          BASE_BOOT="${{ needs.build-base.outputs.boot_filename }}"
+          python3 scripts/repack_boot_v4.py \
+            --verify-boot "release-artifacts/$DS_BOOT" \
+            --boot-template specs/meizu21pro-12.7.0.0A-boot-v4-template.json
+          python3 scripts/repack_boot_v4.py \
+            --verify-boot "release-artifacts/$BASE_BOOT" \
+            --boot-template specs/meizu21pro-12.7.0.0A-boot-v4-template.json
+
+          (cd release-artifacts && sha256sum "$DS_BOOT" "$BASE_BOOT" > SHA256SUMS.txt)
+          cat release-artifacts/SHA256SUMS.txt
+
+      - name: Update upstream-release-state.json on main
+        run: |
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import json
+          from pathlib import Path
+          p = Path("specs/upstream-release-state.json")
+          state = {
+              "schema": "meizu21pro-upstream-release-state/v1",
+              "release_version": "${{ needs.check-upstream.outputs.release_tag }}",
+              "sukisu_tag": "${{ needs.check-upstream.outputs.sukisu_tag }}",
+              "sukisu_repo": "${{ needs.check-upstream.outputs.sukisu_repo }}",
+              "sukisu_branch": "${{ needs.check-upstream.outputs.sukisu_branch }}",
+              "sukisu_sha": "${{ needs.build-droidspaces.outputs.sukisu_sha }}",
+              "sukisu_uapi": int("${{ needs.build-droidspaces.outputs.sukisu_uapi }}"),
+              "susfs_sha": "${{ needs.build-droidspaces.outputs.susfs_sha }}",
+          }
+          p.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          PYEOF
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add specs/upstream-release-state.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): record auto-release ${{ needs.check-upstream.outputs.release_tag }} (SukiSU-Nova ${{ needs.check-upstream.outputs.sukisu_tag }} UAPI ${{ needs.build-droidspaces.outputs.sukisu_uapi }}) [skip ci]"
+            git pull --rebase origin main
+            git push origin main
+          fi
+
+      - name: Generate Release Notes & publish Latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-upstream.outputs.release_tag }}"
+          SUKISU_TAG="${{ needs.check-upstream.outputs.sukisu_tag }}"
+          SUKISU_SHA="${{ needs.build-droidspaces.outputs.sukisu_sha }}"
+          SUKISU_SHORT="${SUKISU_SHA:0:8}"
+          SUKISU_UAPI="${{ needs.build-droidspaces.outputs.sukisu_uapi }}"
+          SUSFS_SHA="${{ needs.build-droidspaces.outputs.susfs_sha }}"
+          SUSFS_SHORT="${SUSFS_SHA:0:8}"
+
+          DS_BOOT="${{ needs.build-droidspaces.outputs.boot_filename }}"
+          BASE_BOOT="${{ needs.build-base.outputs.boot_filename }}"
+          DS_IMG="${{ needs.build-droidspaces.outputs.image_filename }}"
+          BASE_IMG="${{ needs.build-base.outputs.image_filename }}"
+          DS_AK3="${{ needs.build-droidspaces.outputs.ak3_filename }}"
+          BASE_AK3="${{ needs.build-base.outputs.ak3_filename }}"
+          DS_CFG="${{ needs.build-droidspaces.outputs.config_filename }}"
+          BASE_CFG="${{ needs.build-base.outputs.config_filename }}"
+
+          cat > release-notes.md <<EOF
+          ## 魅族 21 Pro（Flyme 12.7.0.0A，Linux 6.1.25）${TAG} 自动构建发布
+
+          本版本由 GitHub Actions 在检测到 **SukiSU-Nova 稳定版 \`${SUKISU_TAG}\`**（\`builtin\` \`${SUKISU_SHORT}\`，**UAPI \`${SUKISU_UAPI}\`**）更新后自动编译并全门禁通过发布，包含 **2 个全内置 KPM 变体**（完整保留原厂 SmartSwap、温控 uclamp、内存调优、Binder 防骚扰、开机提速、\`kcompactd0\` 防活锁与马达防换出、日志降噪与 BPF 审计修复）。
+
+          > [!IMPORTANT]
+          > - 请配套使用对应稳定版管理器 **SukiSU-Nova \`${SUKISU_TAG}\`（UAPI \`${SUKISU_UAPI}\`）**。
+          > - 仅适用于 **Meizu 21 Pro (\`m2481\`) Flyme \`12.7.0.0A\`**，刷入前请先备份原厂 \`boot_a\`/\`boot_b\` 与 \`init_boot\`。
+
+          ---
+
+          ### 编译基线与五道自动硬门禁结果
+
+          - **内核与工具链**：AOSP \`deprecated/android14-6.1-2023-10\`（\`6.1.25-android14-11-maybe-dirty\`）+ 官方 \`clang-r487747c\`
+          - **内置组件**：SukiSU-Nova \`${SUKISU_TAG}\`（\`${SUKISU_SHORT}@builtin\`，UAPI \`${SUKISU_UAPI}\`）+ SUSFS（\`${SUSFS_SHORT}\`）+ KPM \`KernelPatch 0xe00 ABI v2\`
+          - **Droidspaces 满血版（\`Droidspaces-KPM\`）**：
+            - Kconfig 门禁：**${{ needs.build-droidspaces.outputs.kconfig_count }}** 通过
+            - kCFI 门禁：**30 / 30** 通过；\`__kcrctab\` 自检 **${{ needs.build-droidspaces.outputs.kcrctab_count }}**（100%，0 改写）
+            - 全机 696 模块 ABI 零漂移：**3,281 / 3,281** 符号零缺失、零 CRC 失配
+            - 96 MB \`AVB0\`（\`rollback_index=1696464000\`，\`SPL:0x297A\`）重打包与 SHA-256 校验通过
+          - **标准版（\`KPM\`，无 Droidspaces）**：
+            - Kconfig 门禁：**${{ needs.build-base.outputs.kconfig_count }}** 通过
+            - kCFI 门禁：**30 / 30** 通过；\`__kcrctab\` 自检 **${{ needs.build-base.outputs.kcrctab_count }}**（100%，0 改写）
+            - 全机 696 模块 ABI 零漂移：**3,281 / 3,281** 符号零缺失、零 CRC 失配
+            - 96 MB \`AVB0\`（\`rollback_index=1696464000\`，\`SPL:0x297A\`）重打包与 SHA-256 校验通过
+
+          ---
+
+          ### 版本选择与附件说明
+
+          | 版本定位 | 可直接 Fastboot 刷入的 \`boot.img\`（96 MB，含原厂 AVB0 SPL） | 裸内核 \`Image\` | AnyKernel3 刷机包 |
+          | :--- | :--- | :--- | :--- |
+          | **Droidspaces 满血版（含 KPM）** | \`${DS_BOOT}\` | \`${DS_IMG}\` | \`${DS_AK3}\` |
+          | **标准版（无 Droidspaces，含 KPM，日常推荐）** | \`${BASE_BOOT}\` | \`${BASE_IMG}\` | \`${BASE_AK3}\` |
+
+          #### 关键文件 SHA-256
+
+          \`\`\`text
+          ${{ needs.build-droidspaces.outputs.boot_sha256 }}  ${DS_BOOT}
+          ${{ needs.build-base.outputs.boot_sha256 }}  ${BASE_BOOT}
+          ${{ needs.build-droidspaces.outputs.image_sha256 }}  ${DS_IMG}
+          ${{ needs.build-base.outputs.image_sha256 }}  ${BASE_IMG}
+          \`\`\`
+          EOF
+
+          gh release create "$TAG" \
+            "release-artifacts/$DS_BOOT" \
+            "release-artifacts/$BASE_BOOT" \
+            "release-artifacts/$DS_IMG" \
+            "release-artifacts/$BASE_IMG" \
+            "release-artifacts/$DS_AK3" \
+            "release-artifacts/$BASE_AK3" \
+            "release-artifacts/$DS_CFG" \
+            "release-artifacts/$BASE_CFG" \
+            "release-artifacts/SHA256SUMS.txt" \
+            --target main \
+            --latest \
+            --title "${TAG} — Meizu 21 Pro (Flyme 12.7.0.0A) 自动跟进 SukiSU-Nova ${SUKISU_TAG} (UAPI ${SUKISU_UAPI})" \
+            --notes-file release-notes.md
+
+  notify-failure:
+    needs: [check-upstream, build-droidspaces, build-base, publish-release]
+    if: failure() && needs.check-upstream.outputs.run_build == 'true'
+    runs-on: ubuntu-22.04
+    permissions:
+      issues: write
+    steps:
+      - name: Open failure tracking issue (no broken release published)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TITLE="[Auto-Build Failed] SukiSU-Nova ${{ needs.check-upstream.outputs.sukisu_tag }} (${{ needs.check-upstream.outputs.sukisu_short_sha }})"
+          RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          BODY="自动构建在跟进 **SukiSU-Nova \`${{ needs.check-upstream.outputs.sukisu_tag }}\`**（\`builtin\` \`${{ needs.check-upstream.outputs.sukisu_sha }}\`，UAPI \`${{ needs.check-upstream.outputs.sukisu_uapi }}\`）时被门禁或补丁冲突拦截，**已中止发布，未产出损坏镜像**。\n\n- Workflow Run: ${RUN_URL}\n- 请检查日志确认是否为上游 \`fs/\` 钩子冲突、\`00-susfs\` 适配、Kconfig/kCFI 或 3,281 符号 ABI 门禁触发。"
+          EXISTING="$(gh issue list --state open --search "$TITLE in:title" --json number -q '.[0].number' || true)"
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body "$(printf '%b' "$BODY")"
+          else
+            gh issue create --title "$TITLE" --body "$(printf '%b' "$BODY")"
+          fi

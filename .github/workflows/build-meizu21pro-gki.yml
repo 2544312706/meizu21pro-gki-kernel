@@ -15,18 +15,145 @@ on:
         description: "Enable Droidspaces GKI kABI-safe containerization (SYSVIPC/PID_NS/IPC_NS/USER_NS/DEVTMPFS/IPv6 NAT/Macvlan/IPSet)"
         type: boolean
         default: true
+      version_tag:
+        description: "Optional version tag suffix for output filenames (e.g. v1.6)"
+        required: false
+        default: ""
+      sukisu_repo:
+        description: "SukiSU-Nova git repository URL"
+        required: false
+        default: "https://github.com/SukiSU-Nova/SukiSU-Nova.git"
+      sukisu_branch:
+        description: "SukiSU-Nova branch name"
+        required: false
+        default: "builtin"
+      sukisu_ref:
+        description: "Optional exact SukiSU-Nova commit SHA to pin"
+        required: false
+        default: ""
+  workflow_call:
+    inputs:
+      kernel_branch:
+        required: false
+        type: string
+        default: "deprecated/android14-6.1-2023-10"
+      localversion:
+        required: false
+        type: string
+        default: "-android14-11-maybe-dirty"
+      enable_droidspaces:
+        required: true
+        type: boolean
+      version_tag:
+        required: true
+        type: string
+      sukisu_repo:
+        required: false
+        type: string
+        default: "https://github.com/SukiSU-Nova/SukiSU-Nova.git"
+      sukisu_branch:
+        required: false
+        type: string
+        default: "builtin"
+      sukisu_ref:
+        required: false
+        type: string
+        default: ""
+      artifact_name:
+        required: false
+        type: string
+        default: ""
+    outputs:
+      variant:
+        description: "Built variant label (Droidspaces-KPM or KPM)"
+        value: ${{ jobs.build.outputs.variant }}
+      track_label:
+        description: "Track label (Droidspaces or base)"
+        value: ${{ jobs.build.outputs.track_label }}
+      boot_filename:
+        description: "Repacked 96MB AVB0 boot image filename"
+        value: ${{ jobs.build.outputs.boot_filename }}
+      boot_sha256:
+        description: "SHA-256 of repacked 96MB AVB0 boot image"
+        value: ${{ jobs.build.outputs.boot_sha256 }}
+      image_filename:
+        description: "KPM-patched raw Image filename"
+        value: ${{ jobs.build.outputs.image_filename }}
+      image_sha256:
+        description: "SHA-256 of KPM-patched raw Image"
+        value: ${{ jobs.build.outputs.image_sha256 }}
+      ak3_filename:
+        description: "AnyKernel3 zip filename"
+        value: ${{ jobs.build.outputs.ak3_filename }}
+      config_filename:
+        description: "Kernel config filename"
+        value: ${{ jobs.build.outputs.config_filename }}
+      kconfig_count:
+        description: "Kconfig invariants satisfied"
+        value: ${{ jobs.build.outputs.kconfig_count }}
+      kcrctab_count:
+        description: "CRC table matched count"
+        value: ${{ jobs.build.outputs.kcrctab_count }}
+      sukisu_sha:
+        description: "Actual compiled SukiSU-Nova commit SHA"
+        value: ${{ jobs.build.outputs.sukisu_sha }}
+      sukisu_uapi:
+        description: "Actual compiled KERNEL_SU_UAPI_VERSION"
+        value: ${{ jobs.build.outputs.sukisu_uapi }}
+      susfs_sha:
+        description: "Actual compiled susfs4ksu commit SHA"
+        value: ${{ jobs.build.outputs.susfs_sha }}
 
 jobs:
   build:
     runs-on: ubuntu-22.04
     permissions:
       contents: read
+    outputs:
+      variant: ${{ steps.meta.outputs.variant }}
+      track_label: ${{ steps.meta.outputs.track_label }}
+      boot_filename: ${{ steps.package.outputs.boot_filename }}
+      boot_sha256: ${{ steps.package.outputs.boot_sha256 }}
+      image_filename: ${{ steps.package.outputs.image_filename }}
+      image_sha256: ${{ steps.package.outputs.image_sha256 }}
+      ak3_filename: ${{ steps.package.outputs.ak3_filename }}
+      config_filename: ${{ steps.package.outputs.config_filename }}
+      kconfig_count: ${{ steps.kconfig.outputs.kconfig_count }}
+      kcrctab_count: ${{ steps.gates.outputs.kcrctab_count }}
+      sukisu_sha: ${{ steps.integrate.outputs.sukisu_sha }}
+      sukisu_uapi: ${{ steps.integrate.outputs.sukisu_uapi }}
+      susfs_sha: ${{ steps.integrate.outputs.susfs_sha }}
 
     steps:
-      - name: Checkout repository (patches, configs, ABI gates)
+      - name: Checkout repository (patches, configs, specs, ABI gates)
         uses: actions/checkout@v5
         with:
           path: repo
+
+      - name: Resolve variant metadata
+        id: meta
+        run: |
+          if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
+            VARIANT="Droidspaces-KPM"
+            TRACK="Droidspaces"
+          else
+            VARIANT="KPM"
+            TRACK="base"
+          fi
+          VER_SUFFIX=""
+          if [ -n "${{ inputs.version_tag }}" ]; then
+            VER_SUFFIX="-${{ inputs.version_tag }}"
+          fi
+          ART_NAME="${{ inputs.artifact_name }}"
+          if [ -z "$ART_NAME" ]; then
+            ART_NAME="meizu21pro-12.7.0.0A-sukisu-susfs-${VARIANT}${VER_SUFFIX}"
+          fi
+          {
+            echo "variant=$VARIANT"
+            echo "track_label=$TRACK"
+            echo "ver_suffix=$VER_SUFFIX"
+            echo "artifact_name=$ART_NAME"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Free runner disk space
         run: |
@@ -53,19 +180,50 @@ jobs:
           git clone --depth=1 -b "${{ inputs.kernel_branch }}" \
             https://android.googlesource.com/kernel/common.git "$GITHUB_WORKSPACE/kernel"
 
-      - name: Integrate SukiSU-Nova (builtin branch) & SUSFS (gki-android14-6.1)
+      - name: Integrate SukiSU-Nova (builtin) & SUSFS (gki-android14-6.1)
+        id: integrate
         working-directory: ${{ github.workspace }}/kernel
         run: |
+          set -euo pipefail
           # 1. SukiSU-Nova builtin (native SUSFS inline hook + KPM support)
-          git clone --depth=1 -b builtin https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
-          ln -sf ../KernelSU/kernel drivers/kernelsu
+          SUKISU_REPO="${{ inputs.sukisu_repo }}"
+          SUKISU_BRANCH="${{ inputs.sukisu_branch }}"
+          SUKISU_REF="${{ inputs.sukisu_ref }}"
+          if [ -n "$SUKISU_REF" ]; then
+            git init KernelSU
+            git -C KernelSU remote add origin "$SUKISU_REPO"
+            git -C KernelSU fetch --depth=1 origin "$SUKISU_REF"
+            git -C KernelSU checkout --detach FETCH_HEAD
+          else
+            git clone --depth=1 -b "$SUKISU_BRANCH" "$SUKISU_REPO" KernelSU
+          fi
+          SUKISU_SHA="$(git -C KernelSU rev-parse HEAD)"
+          SUKISU_UAPI="$(python3 -c 'import re,pathlib; s=pathlib.Path("KernelSU/kernel/include/uapi/supercall.h").read_text(errors="replace"); m=re.search(r"KERNEL_SU_UAPI_VERSION\s*[,)\s=]+(\d+)", s); print(m.group(1) if m else "0")')"
+          echo "SukiSU-Nova HEAD=$SUKISU_SHA (UAPI=$SUKISU_UAPI)"
+
+          ln -sfn ../KernelSU/kernel drivers/kernelsu
           grep -q "kernelsu" drivers/Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> drivers/Makefile
           grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
             sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-          python3 -c 'from pathlib import Path; p=Path("KernelSU/kernel/feature/sucompat.c"); s=p.read_text() if p.is_file() else ""; o="pr_info(\"susfs: mark no sucompat checks for pid:"; n="pr_debug(\"susfs: mark no sucompat checks for pid:"; p.write_text(s.replace(o,n,1)) if o in s else None'
+
+          # Silence high-frequency boot pr_info spam from sucompat.c
+          python3 - KernelSU/kernel/feature/sucompat.c <<'PYEOF'
+          import sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          if p.is_file():
+              s = p.read_text(encoding="utf-8")
+              old = 'pr_info("susfs: mark no sucompat checks for pid:'
+              new = 'pr_debug("susfs: mark no sucompat checks for pid:'
+              if old in s:
+                  p.write_text(s.replace(old, new, 1), encoding="utf-8", newline="\n")
+                  print("  silenced sucompat.c boot pr_info spam")
+          PYEOF
 
           # 2. SUSFS for gki-android14-6.1 (use calibrated 6.1.25 patch when building stock-matched 2023-10 branch)
           git clone --depth=1 -b gki-android14-6.1 https://gitlab.com/simonpunk/susfs4ksu.git "$GITHUB_WORKSPACE/susfs4ksu"
+          SUSFS_SHA="$(git -C "$GITHUB_WORKSPACE/susfs4ksu" rev-parse HEAD)"
+          echo "susfs4ksu HEAD=$SUSFS_SHA"
           cp -r "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/fs/"* fs/
           cp -r "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/include/linux/"* include/linux/
           if [[ "${{ inputs.kernel_branch }}" == *"2023-10"* ]]; then
@@ -76,9 +234,16 @@ jobs:
             patch -p1 --forward < "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/50_add_susfs_in_gki-android14-6.1.patch"
           fi
 
-      - name: Apply Meizu 21 Pro 12.7.0.0A ABI, hardware, SmartSwap, kCFI, MM/uclamp & SELinux patches
+          {
+            echo "sukisu_sha=$SUKISU_SHA"
+            echo "sukisu_uapi=$SUKISU_UAPI"
+            echo "susfs_sha=$SUSFS_SHA"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Apply Meizu 21 Pro 12.7.0.0A ABI, hardware, SmartSwap, kCFI, MM/uclamp, boot & audit patches
         working-directory: ${{ github.workspace }}/kernel
         run: |
+          set -euo pipefail
           for p in \
             "$GITHUB_WORKSPACE/repo/patches/01-meizu-filename-refcnt-abi.patch" \
             "$GITHUB_WORKSPACE/repo/patches/02-meizu-qcom-hw-exports.patch" \
@@ -104,9 +269,11 @@ jobs:
           rm -f android/abi_gki_protected_exports_*
           touch .scmversion
 
-      - name: Configure kernel & enforce Kconfig gate
+      - name: Configure kernel & enforce Gate 1 (Kconfig 54/39 invariants)
+        id: kconfig
         working-directory: ${{ github.workspace }}/kernel
         run: |
+          set -euo pipefail
           MAKE_ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-"
           make $MAKE_ARGS gki_defconfig
           ./scripts/kconfig/merge_config.sh -m -O out out/.config \
@@ -120,8 +287,10 @@ jobs:
           make $MAKE_ARGS olddefconfig
           if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
             python3 "$GITHUB_WORKSPACE/repo/scripts/verify_kconfig.py" --with-droidspaces out/.config
+            echo "kconfig_count=54/54" >> "$GITHUB_OUTPUT"
           else
             python3 "$GITHUB_WORKSPACE/repo/scripts/verify_kconfig.py" out/.config
+            echo "kconfig_count=39/39" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build Image and Module.symvers
@@ -132,30 +301,38 @@ jobs:
           KBUILD_BUILD_VERSION: "1"
           KBUILD_BUILD_TIMESTAMP: "Mon Oct 26 18:22:00 UTC 2026"
         run: |
+          set -euo pipefail
           MAKE_ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-"
-          # Install UAPI headers into $(objtree)/usr so SukiSU-Nova preinit runner builds cleanly
           make $MAKE_ARGS headers_install INSTALL_HDR_PATH="$GITHUB_WORKSPACE/kernel/out/usr"
           test -f out/usr/include/linux/unistd.h
           make $MAKE_ARGS KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j"$(nproc)" Image modules
 
-      - name: Verify 30 kCFI hashes, align wait_spam_info CRC & enforce ABI gate
+      - name: Enforce Gates 2-4 (30 kCFI, __kcrctab self-check & full 696-module 3,281-symbol zero-drift)
+        id: gates
         working-directory: ${{ github.workspace }}/repo
         run: |
+          set -euo pipefail
+          KCFI_LOG="$(mktemp)"
           python3 scripts/align_crc_and_verify_kcfi.py \
             --image "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image" \
             --vmlinux "$GITHUB_WORKSPACE/kernel/out/vmlinux" \
             --symvers "$GITHUB_WORKSPACE/kernel/out/Module.symvers" \
             --symvers-out "$GITHUB_WORKSPACE/kernel/out/Module.symvers.patched" \
             --verify-kcfi \
-            --patch-crc
+            --patch-crc | tee "$KCFI_LOG"
+          KCRCTAB="$(grep -oE 'matched=[0-9]+' "$KCFI_LOG" | head -n1 | cut -d= -f2 || echo 'unknown')"
+          echo "kcrctab_count=$KCRCTAB" >> "$GITHUB_OUTPUT"
           cp "$GITHUB_WORKSPACE/kernel/out/Module.symvers.patched" "$GITHUB_WORKSPACE/kernel/out/Module.symvers"
+
           python3 scripts/audit_abi.py \
             --verify-symvers "$GITHUB_WORKSPACE/kernel/out/Module.symvers" \
-            --require-smartswap
+            --require-smartswap \
+            --full-symvers specs/meizu21pro-12.7.0.0A-full-symvers.json
 
-      - name: Save unpatched Image & patch with SukiSU-Nova kptools-linux + kpimg (ABI v2)
+      - name: Inject SukiSU-Nova KPM ABI v2 & verify sucompat silencing
         working-directory: ${{ github.workspace }}/kernel/out/arch/arm64/boot
         run: |
+          set -euo pipefail
           cp Image Image.unpatched
           curl -fsSL "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kptools-linux" -o kptools-linux
           curl -fsSL "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kpimg" -o kpimg
@@ -167,31 +344,71 @@ jobs:
           mv oImage Image
           rm -f kptools-linux kpimg
 
-      - name: Package AnyKernel3 & raw Image artifacts
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/dist"
-          cp "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image" "$GITHUB_WORKSPACE/dist/Image"
-          if [ -f "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image.unpatched" ]; then
-            cp "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image.unpatched" "$GITHUB_WORKSPACE/dist/Image-unpatched"
-          fi
-          cp "$GITHUB_WORKSPACE/kernel/out/Module.symvers" "$GITHUB_WORKSPACE/dist/Module.symvers"
-          cp "$GITHUB_WORKSPACE/kernel/out/.config" "$GITHUB_WORKSPACE/dist/kernel.config"
+          # Verify sucompat boot pr_info spam is absent (non-fatal warning if upstream renamed message)
+          python3 -c '
+          data = open("Image", "rb").read()
+          idx = data.find(b"mark no sucompat checks")
+          print("sucompat_boot_spam_check:", "ELIMINATED" if idx == -1 else f"WARN still present at {idx}")
+          '
 
+      - name: Repack 96MB AVB0 boot.img (Gate 5 verified), AnyKernel3 & artifacts
+        id: package
+        working-directory: ${{ github.workspace }}/repo
+        run: |
+          set -euo pipefail
+          VARIANT="${{ steps.meta.outputs.variant }}"
+          TRACK="${{ steps.meta.outputs.track_label }}"
+          VER_SUFFIX="${{ steps.meta.outputs.ver_suffix }}"
+
+          DIST="$GITHUB_WORKSPACE/dist"
+          mkdir -p "$DIST"
+
+          IMG_NAME="Image-${VARIANT}${VER_SUFFIX}"
+          BOOT_NAME="boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-${VARIANT}${VER_SUFFIX}.img"
+          CFG_NAME="kernel.config-${TRACK}${VER_SUFFIX}"
+          SYMVERS_NAME="Module.symvers-${TRACK}${VER_SUFFIX}"
+          AK3_NAME="AnyKernel3-meizu21Pro-12.7.0.0A-SukiSU-SUSFS-${VARIANT}${VER_SUFFIX}.zip"
+
+          cp "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image" "$DIST/$IMG_NAME"
+          cp "$GITHUB_WORKSPACE/kernel/out/Module.symvers" "$DIST/$SYMVERS_NAME"
+          cp "$GITHUB_WORKSPACE/kernel/out/.config" "$DIST/$CFG_NAME"
+
+          # Repack 96MB AVB0 boot.img from lightweight stock Header v4 + AVB0 template
+          python3 scripts/repack_boot_v4.py \
+            --boot-template specs/meizu21pro-12.7.0.0A-boot-v4-template.json \
+            --kernel "$DIST/$IMG_NAME" \
+            --out "$DIST/$BOOT_NAME" \
+            --with-unsigned-avb
+
+          # Gate 5: verify repacked boot.img header v4, AVB0 rollback_index, SPL:0x297A & SHA-256 hash
+          python3 scripts/repack_boot_v4.py \
+            --verify-boot "$DIST/$BOOT_NAME" \
+            --boot-template specs/meizu21pro-12.7.0.0A-boot-v4-template.json
+
+          # Package AnyKernel3 zip
           git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU_patch.git "$GITHUB_WORKSPACE/SukiSU_patch"
           cp -r "$GITHUB_WORKSPACE/SukiSU_patch/AnyKernel3" "$GITHUB_WORKSPACE/ak3"
-          cp "$GITHUB_WORKSPACE/dist/Image" "$GITHUB_WORKSPACE/ak3/Image"
-          if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
-            VARIANT="Droidspaces-KPM"
-          else
-            VARIANT="KPM"
-          fi
-          sed -i "s/kernel.string=.*/kernel.string=Meizu21Pro-12.7.0.0A SukiSU-Nova+SUSFS-${VARIANT}/" "$GITHUB_WORKSPACE/ak3/anykernel.sh"
-          (cd "$GITHUB_WORKSPACE/ak3" && zip -r9 "$GITHUB_WORKSPACE/dist/AnyKernel3-meizu21Pro-12.7.0.0A-SukiSU-SUSFS-${VARIANT}.zip" . -x "*.git*")
-          ls -lh "$GITHUB_WORKSPACE/dist"
+          cp "$DIST/$IMG_NAME" "$GITHUB_WORKSPACE/ak3/Image"
+          sed -i "s/kernel.string=.*/kernel.string=Meizu21Pro-12.7.0.0A SukiSU-Nova+SUSFS-${VARIANT}${VER_SUFFIX}/" "$GITHUB_WORKSPACE/ak3/anykernel.sh"
+          (cd "$GITHUB_WORKSPACE/ak3" && zip -r9 "$DIST/$AK3_NAME" . -x "*.git*")
+
+          BOOT_SHA="$(sha256sum "$DIST/$BOOT_NAME" | awk '{print $1}')"
+          IMG_SHA="$(sha256sum "$DIST/$IMG_NAME" | awk '{print $1}')"
+          (cd "$DIST" && sha256sum "$BOOT_NAME" > "SHA256SUMS-${VARIANT}.txt")
+          ls -lh "$DIST"
+
+          {
+            echo "boot_filename=$BOOT_NAME"
+            echo "boot_sha256=$BOOT_SHA"
+            echo "image_filename=$IMG_NAME"
+            echo "image_sha256=$IMG_SHA"
+            echo "ak3_filename=$AK3_NAME"
+            echo "config_filename=$CFG_NAME"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: meizu21pro-12.7.0.0A-sukisu-susfs
+          name: ${{ steps.meta.outputs.artifact_name }}
           path: ${{ github.workspace }}/dist/
           retention-days: 30

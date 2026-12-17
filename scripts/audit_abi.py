@@ -350,18 +350,97 @@ def verify_symvers(symvers_path: Path, baseline_path: Path, require_smartswap: b
     return 0 if (not core_bad and not crc_bad and not crc_miss and not hw_bad and not ss_bad and not extra_miss) else 1
 
 
+def export_full_symvers(output_dir: Path, out_path: Path) -> int:
+    """Export all vmlinux-imported symbol CRCs required by all device .ko modules (for CI gate parity)."""
+    modules, _ = load_device_modules(output_dir)
+    providers: set[str] = set()
+    for info in modules.values():
+        providers.update(info["exports"])
+
+    symbols: dict[str, str] = {}
+    conflicts: dict[str, set[str]] = defaultdict(set)
+    for (_part, _fn), info in sorted(modules.items()):
+        for sym, crc in info["versions"].items():
+            if sym in providers:
+                continue
+            hex_crc = f"{crc:#010x}"
+            prev = symbols.get(sym)
+            if prev is not None and prev != hex_crc:
+                conflicts[sym].update((prev, hex_crc))
+            symbols[sym] = hex_crc
+
+    if conflicts:
+        print(f"ERROR: conflicting CRCs among device modules: {dict(conflicts)}", file=sys.stderr)
+        return 1
+
+    payload = {
+        "schema": "meizu21pro-full-vmlinux-symvers/v1",
+        "device": "meizu21Pro (m2481)",
+        "firmware": "Flyme 12.7.0.0A",
+        "module_count": len(modules),
+        "vmlinux_import_count": len(symbols),
+        "symbols": dict(sorted(symbols.items())),
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"Exported full-device symvers spec ({len(modules)} modules, {len(symbols)} symbols) -> {out_path}")
+    return 0
+
+
+def verify_full_symvers(symvers_path: Path, full_symvers_path: Path) -> int:
+    """Verify compiled Module.symvers against all 3,281 vmlinux imports across all 696 device modules."""
+    spec = json.loads(full_symvers_path.read_text(encoding="utf-8"))
+    built: dict[str, int] = {}
+    for line in symvers_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[0].startswith("0x"):
+            built[parts[1]] = int(parts[0], 16)
+
+    missing: list[str] = []
+    mismatched: list[tuple[str, str, str]] = []
+    for sym, want_hex in spec["symbols"].items():
+        want = int(want_hex, 16)
+        got = built.get(sym)
+        if got is None:
+            missing.append(sym)
+        elif got != want:
+            mismatched.append((sym, f"{got:#010x}", want_hex))
+
+    print(
+        f"Full-device symvers gate ({spec['module_count']} modules): "
+        f"vmlinux_imports={len(spec['symbols'])}, missing={len(missing)}, crc_mismatch={len(mismatched)}"
+    )
+    for sym in missing[:20]:
+        print(f"  MISSING : {sym}", file=sys.stderr)
+    for sym, got_h, want_h in mismatched[:20]:
+        print(f"  MISMATCH: {sym} got={got_h} want={want_h}", file=sys.stderr)
+    if missing or mismatched:
+        return 1
+    print("FULL 696-MODULE ZERO-DRIFT GATE PASSED!")
+    return 0
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Audit device kernel modules against AOSP STG or verify built Module.symvers.")
     ap.add_argument("--output-dir", type=Path, default=ROOT / "output", help="Directory with unpacked *.img files")
     ap.add_argument("--stg", type=Path, help="Path to AOSP android14-6.1 abi_gki_aarch64.stg")
     ap.add_argument("--export-baseline", type=Path, help="Write JSON baseline contract to path")
+    ap.add_argument("--export-full-symvers", type=Path, help="Write full 3,281-symbol JSON spec for CI zero-drift gate")
     ap.add_argument("--verify-symvers", type=Path, help="Verify compiled kernel Module.symvers against baseline JSON")
     ap.add_argument("--require-smartswap", action="store_true", help="Also require Meizu SmartSwap exports/CRCs to pass")
     ap.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE, help="Baseline JSON path for --verify-symvers")
+    ap.add_argument("--full-symvers", type=Path, help="Full 3,281-symbol JSON spec for complete zero-drift CI gate")
     args = ap.parse_args()
 
+    if args.export_full_symvers:
+        sys.exit(export_full_symvers(args.output_dir, args.export_full_symvers))
     if args.verify_symvers:
-        sys.exit(verify_symvers(args.verify_symvers, args.baseline, require_smartswap=args.require_smartswap))
+        rc = verify_symvers(args.verify_symvers, args.baseline, require_smartswap=args.require_smartswap)
+        if rc != 0:
+            sys.exit(rc)
+        if args.full_symvers:
+            sys.exit(verify_full_symvers(args.verify_symvers, args.full_symvers))
+        sys.exit(0)
     if not args.stg:
         ap.error("Provide --stg <abi_gki_aarch64.stg> for full audit, or --verify-symvers <Module.symvers>.")
     sys.exit(run_audit(args.output_dir, args.stg, args.export_baseline))
