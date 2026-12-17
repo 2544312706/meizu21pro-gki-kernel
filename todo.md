@@ -48,6 +48,25 @@
 
 ---
 
+## Swap / ZRAM / 内存扩展 `kcompactd0` 高负载与震动延迟根治（已编译通过全套四道门禁，待实机刷入验收）
+
+- **全链路根因定位（真机 ftrace + `/proc/kpageflags` + 原厂 `stock_Image` / 魅族 `.ko` 反汇编 + A/B 实测）**：
+  1. **`kcompactd0` CPU 飙升至 ~39% 的三重活锁**：
+     - `sysctl_compact_unevictable_allowed=1`（默认）导致 `isolate_migratepages_block()` 持续隔离全机 ~1.2 GB 被 GPU/DMA-BUF/ashmem pin 住的 `UNEVICTABLE` shmem 页，在 `migrate_pages()` 中触发 90% 失败率与 10 轮死循环重试（53 小时实机累计 `pgmigrate_fail = 1.438 亿`；真机 A/B 测试置 0 后单轮失败页由 `25,907` 骤降至 `35`（`-99.86%`）、耗时由 `109.35 ms` 降至 `48.03 ms`、有效迁移提升 `3.08×`）。
+     - `mz_compaction_opt.ko` 扣除全部 CMA/HIGHATOMIC 块后，Normal zone 在 `COMPACTION_HPAGE_ORDER (order=9)` 下碎片分恒为 `100`；而 `kcompactd()` 每次因高 ZRAM/内存扩展下的 `order=1..3` 分配触发 `wakeup_kcompactd()` 时，会把 32 秒退避强行重置回 `500 ms`，形成每 `500 ms` 全盘空扫 16 GB 的死循环。
+     - `__compact_finished()` 每迁移 32 页即调用 `extfrag_for_order(order=9)`，触发 `mz_compaction_opt.ko` 对 11 个 order 连续执行最多 22 次 `zone->lock` 关中断锁（单轮 4,000~9,000 次全局锁争抢）。
+  2. **马达震动延迟与队列堆积连震**：
+     - `vendor.qti.hardware.vibrator.service`（私有匿名内存仅 ~1.3 MB）位于根 memcg（`4:memory:/`），在高 `swappiness`（100~140）或 Flyme 原厂内存扩展（`smartswapd` 将根 memcg 评为 `app_score=400` 并以 `swappiness=200` 换出至 ZRAM/UFS `swapfile`）下，匿名堆/栈几乎 100% 被换出（实测 `RssAnon=0~4 kB`, `VmSwap=1284 kB`），按键触发震动时同步缺页等待解压/读盘并叠加 `kcompactd0` 锁争抢，造成延迟及多条震动指令堆积连震。
+- **已落地优化**：
+  - [x] 新增 `patches/12-mm-compaction-and-haptic-swap-opt.patch`（全变体合入，零 `include/` 改动、零新增导出符号、零 KMI 漂移）：
+    - `mm/compaction.c`：默认 `sysctl_compact_unevictable_allowed = 0`（保留 sysctl 与 CMA `ISOLATE_UNEVICTABLE`）；在 `kcompactd()` 中将主动整理退避计时器与按需 `wakeup_kcompactd()` 彻底解耦并加入指数退避（`32s → 64s → 128s → 256s`）；在 `__compact_finished()` 中仅当累计有效迁移满 1 个 2 MB pageblock（512 页）时才重算 `fragmentation_score_zone()`，削减 ~95% `zone->lock` 关中断抢锁。
+    - `mm/rmap.c` / `fs/exec.c` / `mm/mmap.c`：通过单个 `__read_mostly` 指针追踪 `/vendor/bin/*vibrator*` HAL 的实时 `mm_struct`（`exit_mmap` 自动清零），在 `folio_referenced_one()` 与 `try_to_unmap_one()` 拦截其匿名页换出（仅常驻 ~1.3 MB，兼容 MGLRU / 传统 LRU / SmartSwap，尊重 `TTU_IGNORE_MLOCK` 与 `TTU_HWPOISON`）。
+  - [x] `scripts/build_wsl2.sh` & `.github/workflows/build-meizu21pro-gki.yml`：全变体接入 `patches/12-mm-compaction-and-haptic-swap-opt.patch`。
+  - [x] 编译与门禁验收：无 Droidspaces（含 KPM）版（已含 `patches/11` + `patches/12`）已通过 39/39 Kconfig、30/30 kCFI、14,692/14,692 `__kcrctab`（0 改写）、全机 696 模块 3,281/3,281 零漂移与 96 MB AVB0 镜像核验。
+  - [ ] 待实机刷入并开启内存扩展（SmartSwap）对比验证 `kcompactd0` CPU 占用、`pgmigrate_fail`、`vibrator.service` `VmSwap` 与打字震动跟手度。
+
+---
+
 ## 已实机刷入验证（v1.4：v1.3.1 原厂对齐修复 + Droidspaces + WSL2 本地流水线）
 
 - [x] **本地 WSL2（32 核）编译与真机刷入验收通过（满血版 `Droidspaces+KPM` 已刷入 `boot_b`）**：

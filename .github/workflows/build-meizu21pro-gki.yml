@@ -89,7 +89,8 @@ jobs:
             "$GITHUB_WORKSPACE/repo/patches/07-selinux-hide-access-seqno.patch" \
             "$GITHUB_WORKSPACE/repo/patches/08-meizu-binder-spam-hooks.patch" \
             "$GITHUB_WORKSPACE/repo/patches/09-susfs-vfs-inline-fastpath.patch" \
-            "$GITHUB_WORKSPACE/repo/patches/11-boot-cpufreq-boost.patch"; do
+            "$GITHUB_WORKSPACE/repo/patches/11-boot-cpufreq-boost.patch" \
+            "$GITHUB_WORKSPACE/repo/patches/12-mm-compaction-and-haptic-swap-opt.patch"; do
             echo "==> Applying $(basename "$p")"
             git apply --check "$p"
             git apply "$p"

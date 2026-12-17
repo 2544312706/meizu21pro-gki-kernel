@@ -193,6 +193,7 @@ PYEOF
     "08-meizu-binder-spam-hooks.patch"
     "09-susfs-vfs-inline-fastpath.patch"
     "11-boot-cpufreq-boost.patch"
+    "12-mm-compaction-and-haptic-swap-opt.patch"
   )
   if [ "$with_ds" -eq 1 ]; then
     patches+=("10-droidspaces-sysvipc-kabi.patch")

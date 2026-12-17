@@ -1,0 +1,319 @@
+From: KernelGKI <kernelgki@local>
+Subject: [PATCH 12/12] mm: fix kcompactd proactive livelock and protect haptic HAL from swapout
+
+Addresses two root causes of CPU spikes (kcompactd0 up to ~39% of one core)
+and haptic vibration latency / burst queueing under heavy ZRAM / SmartSwap
+(memory extension) workloads on Meizu 21 Pro (12.7.0.0A):
+
+1. mm/compaction.c:
+   - Default sysctl_compact_unevictable_allowed to 0 (keeping the sysctl
+     writable and CMA alloc_contig_range() ISOLATE_UNEVICTABLE intact).
+     Stock Android holds ~1 GB of pinned GPU/DMA-BUF/ashmem shmem pages on
+     the unevictable LRU; isolating them in compaction causes ~90% migration
+     failures with 10x migrate_pages() retry loops (A/B on-device test cut
+     failed pages per proactive run from 25,907 to 35, -99.86%, and runtime
+     from 109 ms to 48 ms while increasing successful migrations 3x).
+   - Decouple proactive compaction backoff from demand wakeup_kcompactd()
+     events in kcompactd(). Previously, any order-1..3 allocation wakeup
+     reset the 32s backoff timeout back to 500ms, causing continuous
+     full-zone proactive scans whenever mz_compaction_opt excludes CMA from
+     extfrag_for_order(order=9) and keeps score pinned at 100. Add an
+     independent jiffies deadline with exponential backoff (32s -> 64s ->
+     128s -> 256s) when proactive compaction makes no score progress, while
+     preserving immediate trigger via /proc/sys/vm/compaction_proactiveness.
+   - In __compact_finished() for proactive compaction, only re-evaluate
+     fragmentation_score_zone() after migrating at least one pageblock
+     (512 pages = 2MB, the size of COMPACTION_HPAGE_ORDER) instead of every
+     32 pages, cutting mz_compaction_opt's per-order zone->lock irqsave
+     contention by ~95% while still immediately yielding to kswapd/contention.
+
+2. mm/rmap.c, fs/exec.c, mm/mmap.c:
+   - Track the live mm_struct of /vendor/bin/*vibrator* HAL
+     (vendor.qti.hardware.vibrator.service, ~1.3 MB private anon RAM) in a
+     single __read_mostly pointer cleared on exit_mmap(), and skip swapping
+     out its anonymous folios in folio_referenced_one() / try_to_unmap_one()
+     (respecting TTU_IGNORE_MLOCK and TTU_HWPOISON). Prevents high swappiness
+     or SmartSwap UFS swapfile from evicting the idle haptic daemon's heap/stack
+     and causing synchronous major-fault vibration stalls.
+
+Zero include/ struct layout changes, zero new exported symbols, zero KMI drift.
+
+---
+diff --git a/fs/exec.c b/fs/exec.c
+--- a/fs/exec.c
++++ b/fs/exec.c
+@@ -1367,6 +1367,13 @@ int begin_new_exec(struct linux_binprm *
+ 
+ 	perf_event_exec();
+ 	__set_task_comm(me, kbasename(bprm->filename), true);
++	{
++		extern struct mm_struct *mz_haptic_mm;
++		if (bprm->filename &&
++		    !strncmp(bprm->filename, "/vendor/bin/", 12) &&
++		    strstr(bprm->filename, "vibrator"))
++			WRITE_ONCE(mz_haptic_mm, current->mm);
++	}
+ 
+ 	/* An exec changes our domain. We are no longer part of the thread
+ 	   group */
+diff --git a/mm/compaction.c b/mm/compaction.c
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -1745,7 +1745,7 @@ typedef enum {
+  * Allow userspace to control policy on scanning the unevictable LRU for
+  * compactable pages.
+  */
+-int sysctl_compact_unevictable_allowed __read_mostly = CONFIG_COMPACT_UNEVICTABLE_DEFAULT;
++int sysctl_compact_unevictable_allowed __read_mostly = 0;
+ 
+ static inline void
+ update_fast_start_pfn(struct compact_control *cc, unsigned long pfn)
+@@ -2085,7 +2085,8 @@ static bool should_proactive_compact_nod
+ 	return fragmentation_score_node(pgdat) > wmark_high;
+ }
+ 
+-static enum compact_result __compact_finished(struct compact_control *cc)
++static enum compact_result __compact_finished(struct compact_control *cc,
++					      bool check_proactive_score)
+ {
+ 	unsigned int order;
+ 	const int migratetype = cc->migratetype;
+@@ -2119,6 +2120,16 @@ static enum compact_result __compact_fin
+ 		if (kswapd_is_running(pgdat))
+ 			return COMPACT_PARTIAL_SKIPPED;
+ 
++		/*
++		 * Avoid re-evaluating order-9 fragmentation score (and vendor
++		 * hooks taking zone->lock irqsave per order) every 32 pages
++		 * before a full 2MB pageblock worth of pages has been migrated.
++		 */
++		if (!check_proactive_score) {
++			ret = COMPACT_CONTINUE;
++			goto out;
++		}
++
+ 		score = fragmentation_score_zone(cc->zone);
+ 		wmark_low = fragmentation_score_wmark(pgdat, true);
+ 
+@@ -2182,11 +2193,12 @@ out:
+ 	return ret;
+ }
+ 
+-static enum compact_result compact_finished(struct compact_control *cc)
++static enum compact_result compact_finished(struct compact_control *cc,
++					    bool check_proactive_score)
+ {
+ 	int ret;
+ 
+-	ret = __compact_finished(cc);
++	ret = __compact_finished(cc, check_proactive_score);
+ 	trace_mm_compaction_finished(cc->zone, cc->order, ret);
+ 	if (ret == COMPACT_NO_SUITABLE_PAGE)
+ 		ret = COMPACT_CONTINUE;
+@@ -2324,6 +2336,7 @@ compact_zone(struct compact_control *cc,
+ 	const bool sync = cc->mode != MIGRATE_ASYNC;
+ 	bool update_cached;
+ 	unsigned int nr_succeeded = 0;
++	unsigned long proactive_migrated = 0;
+ 	long vendor_ret;
+ 
+ 	/*
+@@ -2400,10 +2413,14 @@ compact_zone(struct compact_control *cc,
+ 	/* lru_add_drain_all could be expensive with involving other CPUs */
+ 	lru_add_drain();
+ 
+-	while ((ret = compact_finished(cc)) == COMPACT_CONTINUE) {
++	while ((ret = compact_finished(cc,
++		proactive_migrated >= pageblock_nr_pages)) == COMPACT_CONTINUE) {
+ 		int err;
+ 		unsigned long iteration_start_pfn = cc->migrate_pfn;
+ 
++		if (proactive_migrated >= pageblock_nr_pages)
++			proactive_migrated = 0;
++
+ 		/*
+ 		 * Avoid multiple rescans which can happen if a page cannot be
+ 		 * isolated (dirty/writeback in async mode) or if the migrated
+@@ -2446,6 +2463,7 @@ compact_zone(struct compact_control *cc,
+ 				MR_COMPACTION, &nr_succeeded);
+ 
+ 		trace_mm_compaction_migratepages(cc, nr_succeeded);
++		proactive_migrated += nr_succeeded;
+ 
+ 		/* All pages were either migrated or will be released */
+ 		cc->nr_migratepages = 0;
+@@ -2951,12 +2969,16 @@ void wakeup_kcompactd(pg_data_t *pgdat,
+  * The background compaction daemon, started as a kernel thread
+  * from the init process.
+  */
++#define PROACTIVE_COMPACT_MAX_DEFER_SHIFT 9 /* 500ms << 9 = 256s */
++
+ static int kcompactd(void *p)
+ {
+ 	pg_data_t *pgdat = (pg_data_t *)p;
+ 	struct task_struct *tsk = current;
+ 	long default_timeout = msecs_to_jiffies(HPAGE_FRAG_CHECK_INTERVAL_MSEC);
+ 	long timeout = default_timeout;
++	unsigned int proactive_defer_shift = 0;
++	unsigned long proactive_next = jiffies + default_timeout;
+ 
+ 	const struct cpumask *cpumask = cpumask_of_node(pgdat->node_id);
+ 
+@@ -2970,13 +2992,21 @@ static int kcompactd(void *p)
+ 
+ 	while (!kthread_should_stop()) {
+ 		unsigned long pflags;
++		unsigned long now;
+ 
+ 		/*
+ 		 * Avoid the unnecessary wakeup for proactive compaction
+ 		 * when it is disabled.
+ 		 */
+-		if (!sysctl_compaction_proactiveness)
++		if (!sysctl_compaction_proactiveness) {
+ 			timeout = MAX_SCHEDULE_TIMEOUT;
++		} else {
++			now = jiffies;
++			if (time_before(now, proactive_next))
++				timeout = max_t(long, proactive_next - now, 1);
++			else
++				timeout = default_timeout;
++		}
+ 		trace_mm_compaction_kcompactd_sleep(pgdat->node_id);
+ 		if (wait_event_freezable_timeout(pgdat->kcompactd_wait,
+ 			kcompactd_work_requested(pgdat), timeout) &&
+@@ -2986,37 +3016,47 @@ static int kcompactd(void *p)
+ 			kcompactd_do_work(pgdat);
+ 			psi_memstall_leave(&pflags);
+ 			/*
+-			 * Reset the timeout value. The defer timeout from
+-			 * proactive compaction is lost here but that is fine
+-			 * as the condition of the zone changing substantionally
+-			 * then carrying on with the previous defer interval is
+-			 * not useful.
++			 * Preserve proactive_next / proactive_defer_shift across
++			 * demand wakeups so frequent order-1..3 allocations under
++			 * ZRAM/SmartSwap do not defeat proactive backoff and
++			 * trigger a 500ms full-zone scan livelock.
+ 			 */
+-			timeout = default_timeout;
+ 			continue;
+ 		}
+ 
+-		/*
+-		 * Start the proactive work with default timeout. Based
+-		 * on the fragmentation score, this timeout is updated.
+-		 */
+-		timeout = default_timeout;
+-		if (should_proactive_compact_node(pgdat)) {
+-			unsigned int prev_score, score;
+-
+-			prev_score = fragmentation_score_node(pgdat);
+-			proactive_compact_node(pgdat);
+-			score = fragmentation_score_node(pgdat);
+-			/*
+-			 * Defer proactive compaction if the fragmentation
+-			 * score did not go down i.e. no progress made.
+-			 */
+-			if (unlikely(score >= prev_score))
+-				timeout =
+-				   default_timeout << COMPACT_MAX_DEFER_SHIFT;
+-		}
+-		if (unlikely(pgdat->proactive_compact_trigger))
++		if (unlikely(pgdat->proactive_compact_trigger)) {
+ 			pgdat->proactive_compact_trigger = false;
++			proactive_defer_shift = 0;
++			proactive_next = jiffies;
++		}
++
++		if (sysctl_compaction_proactiveness &&
++		    time_after_eq(jiffies, proactive_next)) {
++			if (should_proactive_compact_node(pgdat)) {
++				unsigned int prev_score, score;
++
++				prev_score = fragmentation_score_node(pgdat);
++				proactive_compact_node(pgdat);
++				score = fragmentation_score_node(pgdat);
++				/*
++				 * Exponentially defer proactive compaction if
++				 * the fragmentation score did not go down
++				 * (32s -> 64s -> 128s -> 256s).
++				 */
++				if (unlikely(score >= prev_score)) {
++					if (proactive_defer_shift < COMPACT_MAX_DEFER_SHIFT)
++						proactive_defer_shift = COMPACT_MAX_DEFER_SHIFT;
++					else if (proactive_defer_shift < PROACTIVE_COMPACT_MAX_DEFER_SHIFT)
++						proactive_defer_shift++;
++				} else {
++					proactive_defer_shift = 0;
++				}
++			} else {
++				proactive_defer_shift = 0;
++			}
++			proactive_next = jiffies +
++				(default_timeout << proactive_defer_shift);
++		}
+ 	}
+ 
+ 	return 0;
+diff --git a/mm/mmap.c b/mm/mmap.c
+--- a/mm/mmap.c
++++ b/mm/mmap.c
+@@ -3296,6 +3296,11 @@ void exit_mmap(struct mm_struct *mm)
+ 	MA_STATE(mas, &mm->mm_mt, 0, 0);
+ 	int count = 0;
+ 
++	{
++		extern struct mm_struct *mz_haptic_mm;
++		if (unlikely(READ_ONCE(mz_haptic_mm) == mm))
++			WRITE_ONCE(mz_haptic_mm, NULL);
++	}
+ 	/* mm's last user has gone, and its about to be pulled down */
+ 	mmu_notifier_release(mm);
+ 
+diff --git a/mm/rmap.c b/mm/rmap.c
+--- a/mm/rmap.c
++++ b/mm/rmap.c
+@@ -86,6 +86,8 @@
+ 
+ #include "internal.h"
+ 
++struct mm_struct *mz_haptic_mm __read_mostly;
++
+ static struct kmem_cache *anon_vma_cachep;
+ static struct kmem_cache *anon_vma_chain_cachep;
+ 
+@@ -816,6 +818,18 @@ static bool folio_referenced_one(struct
+ 	while (page_vma_mapped_walk(&pvmw)) {
+ 		address = pvmw.address;
+ 
++		/*
++		 * Keep vibrator HAL private anon pages resident to avoid
++		 * synchronous ZRAM/UFS swap-in stalls during typing haptics.
++		 */
++		if (unlikely(vma->vm_mm == READ_ONCE(mz_haptic_mm) &&
++			     folio_test_anon(folio))) {
++			page_vma_mapped_walk_done(&pvmw);
++			pra->referenced += 2;
++			pra->vm_flags |= vma->vm_flags & ~VM_LOCKED;
++			return false;
++		}
++
+ 		if ((vma->vm_flags & VM_LOCKED) &&
+ 		    (!folio_test_large(folio) || !pvmw.pte)) {
+ 			/* Restore the mlock which got missed */
+@@ -1515,6 +1529,14 @@ static bool try_to_unmap_one(struct foli
+ 		/* Unexpected PMD-mapped THP? */
+ 		VM_BUG_ON_FOLIO(!pvmw.pte, folio);
+ 
++		if (unlikely(!(flags & (TTU_IGNORE_MLOCK | TTU_HWPOISON)) &&
++			     mm == READ_ONCE(mz_haptic_mm) &&
++			     folio_test_anon(folio))) {
++			page_vma_mapped_walk_done(&pvmw);
++			ret = false;
++			break;
++		}
++
+ 		/*
+ 		 * If the folio is in an mlock()d vma, we must not swap it out.
+ 		 */
