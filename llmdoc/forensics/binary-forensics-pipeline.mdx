@@ -18,10 +18,8 @@ relations:
 
 工具链刻意**仅用 Python 标准库**（零 `dump.erofs`/`readelf`/`pahole`/`unpack_bootimg` 依赖），确保 Windows/Linux 宿主机直接从解包镜像复现 ABI 结论；新脚本须延续此约束。
 
-- `scripts/erofs_reader.py`：EROFS/LZ4 legacy/cpio 只读解码库。
-- `scripts/inspect_firmware.py`：OTA 元数据、`boot`/`init_boot` 头、`IKCONFIG` 与 AVB/vbmeta 取证；**不解析 `vendor_boot.img`**。
-- `scripts/audit_abi.py`：三分区 `.ko` 提取（含 `vendor_boot`）、跨分区级联、基线导出与 `Module.symvers` 门禁。
-- `scripts/diff_btf.py`：对比 `boot.img` 内嵌 BTF 与 AOSP `.stg`，定位结构体字段偏移。
+- `scripts/inspect_firmware.py` 仅查 OTA 元数据、`boot`/`init_boot` 头、`IKCONFIG` 与 AVB/vbmeta，**不解析 `vendor_boot.img`**。
+- `scripts/audit_abi.py` 负责三分区 `.ko`（含 `vendor_boot`）提取、跨分区级联、基线导出与 `Module.symvers` 门禁；只读底层与结构偏移分别归 `scripts/erofs_reader.py`（EROFS/LZ4 legacy/cpio）与 `scripts/diff_btf.py`（`boot.img` BTF 对 AOSP `.stg`）。
 
 ## 非显而易见的失败语义
 
@@ -35,5 +33,5 @@ relations:
 
 新 OTA 按序执行：`inspect_firmware.py` → `audit_abi.py --stg` → `diff_btf.py --stg`，再更新 `gki-compat/abi-compatibility.mdx`。
 
-- **`--export-baseline` 半硬编码模板**：统计动态生成，但设备元数据、硬件关键集、根因与 Kconfig 不变量硬编码为 `12.7.0.0A`；新 OTA 盲导会混杂旧契约，须先改模板。
-- **顶层门禁常量不随 `--baseline` 联动**：`audit_abi.py` 顶层硬编码 `CORE_KMI_SENTINELS`、`SMARTSWAP_EXPORTS`（旧精确 CRC）与 `STOCK_EXTRA_VMSCAN_EXPORTS`，更新基线须同步维护，否则 `--verify-symvers` 仍验旧固件契约。
+- **`--export-baseline` 半硬编码模板**：统计动态生成，但设备元数据、硬件关键集、根因与 Kconfig 不变量硬编码为 `12.7.0.0A`；新 OTA 须先改模板，否则混杂旧契约。
+- **顶层门禁常量不随 `--baseline` 联动**：`audit_abi.py` 硬编码 `CORE_KMI_SENTINELS`、`SMARTSWAP_EXPORTS`（精确 CRC）与 `STOCK_EXTRA_VMSCAN_EXPORTS`，更新基线须同步维护，否则 `--verify-symvers` 仍验旧契约。
