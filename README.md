@@ -38,7 +38,7 @@
 > 大体积固件、解包镜像、`backup/`、`dist/` 与 `.ko` 均通过 `.gitignore` 排除在 Git 版本控制之外。
 
 - `.github/workflows/build-meizu21pro-gki.yml`：GitHub Actions 一键编译工作流（AOSP `deprecated/android14-6.1-2023-10` + `clang-r487747c` + SukiSU-Nova `builtin` + SUSFS `v2.4.0` + `kptools-linux` + `kpimg` KPM 注入 + Kconfig/kCFI/ABI 三重硬门禁 + AnyKernel3 打包）。
-- `patches/`：在纯净 AOSP `deprecated/android14-6.1-2023-10` 上 100% 零冲突验证的 11 份补丁（**彻底零空桩**）：
+- `patches/`：在纯净 AOSP `deprecated/android14-6.1-2023-10` 上 100% 零冲突验证的 12 份补丁（**彻底零空桩**）：
   - `00-susfs-gki-android14-6.1.25.patch`：SUSFS `v2.4.0` 面向 `6.1.25` 的完整移植补丁（仅修改 `.c`/`Makefile`，保持零 `include/` 改动以避免 KMI 污染）。
   - `01-meizu-filename-refcnt-abi.patch`：复现原厂 `struct filename.refcnt`（`int` → `atomic_t`，无 `__GENKSYMS__` 保护），还原 86 个漂移 CRC。
   - `02-meizu-qcom-hw-exports.patch`：补齐 `scsi_execute_cmd_len`（UFS，`EXPORT_SYMBOL` 对齐原厂）与 `pm_system_irq_wakeup`（Wi-Fi / Glink）。
@@ -50,6 +50,7 @@
   - `08-meizu-binder-spam-hooks.patch`：将 `04` 遗留的最后 2 个 Binder vendor hook（`android_vh_binder_alloc`、`android_vh_binder_ioctl`）升级为精确原厂签名与调用点，并在 `drivers/android/binder.c` 还原真实函数指针 `int (*wait_spam_info)(void __user *ubuf)`（`EXPORT_SYMBOL_GPL` 对齐原厂，源码级原生命中原厂 CRC `0x337267f8`，无需二进制 CRC 改写；全机 11/11 魅族私有 hook 彻底零空桩）。
   - `09-susfs-vfs-inline-fastpath.patch`：针对 `CONFIG_LTO_NONE=y` 无法跨文件内联的问题，在 `fs/namei.c`（7 处路径查找热路径）、`fs/stat.c`、`fs/proc/task_mmu.c` 与 `fs/proc/fd.c` 增加文件内 `static inline` O(1) 位检测前置短路（单条 `tbz` 指令跳过跨 TU 调用、PAC 开销、UID 取模与 `super_block` 解引用，保持零 `include/` 改动）。
   - `10-droidspaces-sysvipc-kabi.patch`：Droidspaces GKI kABI 补丁，将 `CONFIG_SYSVIPC=y` 所需的 `struct sysv_sem`（8B）与 `struct sysv_shm`（16B）移入 `struct task_struct` 末尾空闲槽位 `ANDROID_KABI_RESERVE(6..8)`，在不偏移任何 KMI CRC 的前提下完整启用 `SYSVIPC`、`POSIX_MQUEUE`、`PID_NS`、`IPC_NS`、`USER_NS`、`DEVTMPFS`、IPv6 NAT、Macvlan 与 IPSet。
+  - `11-boot-cpufreq-boost.patch`：开机启动加速补丁（全变体默认合入），在 `drivers/cpufreq/cpufreq.c` 拦截高通 cmdline 的 `cpufreq.default_governor=powersave`（原厂从 `4.3s` 一直锁死最低频至 `boot_completed=1`）改用开机 `performance` 满频启动，并附带 `60s` 内核级自动回退 `schedutil` 保底（正常开机与关机充电仍由高通原厂脚本切回 `walt`）；零 `include/` 改动、零 KMI 漂移。构建脚本同步将 `SukiSU-Nova` `sucompat.c` 开机 235 条 `pr_info` 降级为 `pr_debug`。
 - `modules/mz21pro_haptic_f0_fix/`：个人可选零挂载 KSU 模块，用于在原厂 `haptic_aac.ko` 延迟加载通用固件覆写 130 Hz 后自动恢复本机 `private` 分区的出厂 LRA F0 校准值（仅收录于仓库自用，不随 Release 分发）。
 - `modules/A-FLYme_Battery_Status/`：个人自用修复版 KSU 模块（基于 `AieXile` 的 `A-FLYme电池健康度`），修复 `meizu21Pro` 大小写不匹配导致售后健康度显示 `N/A`、修正 `BA481` 容量基准对齐原厂 `mz_chg_interface.ko` 官方 SOH 口径，并修复 SukiSU/KSU 下 `busybox crond` 整点定时刷新（仅收录于仓库自用，不随 Release 分发）。
 - `configs/`：

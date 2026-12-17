@@ -36,6 +36,18 @@
 
 ---
 
+## 开机启动时间优化（已编译通过全套四道门禁，待实机刷入测速）
+
+- **全链路基线剖析（常规重启 `41.10s` 动画结束 / `42.53s` `boot_completed`）**：
+  - 根因定位：高通 cmdline 固定传入 `cpufreq.default_governor=powersave`，导致从 `4.29s` `qcom_cpufreq_hw.ko` 加载直至 `42.45s` `sys.boot_completed=1` 触发 `init.kernel.post_boot-pineapple.sh` 切回 `walt` 前，全部 8 核持续锁定在最低频（365/499/499/480 MHz），整体放大驱动加载、`mount_all`、`post-fs-data`、Zygote/SystemServer 与 SystemUI 首帧渲染耗时；另发现 `SukiSU-Nova` `sucompat.c` 开机同步刷屏 235 条 `pr_info`。
+- **已落地优化**：
+  - [x] 新增 `patches/11-boot-cpufreq-boost.patch`（全变体合入）：仅修改 `drivers/cpufreq/cpufreq.c`，将 cmdline `powersave` 覆写为开机 `performance` 并配 `60s` oneshot `delayed_work` 自动回退 `schedutil` 保底（零 `include/` 改动、零 KMI 漂移）。
+  - [x] `scripts/build_wsl2.sh` & `.github/workflows/build-meizu21pro-gki.yml`：接入 `patches/11-boot-cpufreq-boost.patch`，并在集成 `SukiSU-Nova` 时将 `sucompat.c` 高频开机 `pr_info` 静默为 `pr_debug`（保持上游缓存仓更新无冲突且保护增量时间戳）。
+  - [x] 编译与门禁验收：无 Droidspaces（含 KPM）版已通过 39/39 Kconfig、30/30 kCFI、14,692/14,692 `__kcrctab`（0 改写）、全机 696 模块 3,281/3,281 零漂移与 `inspect_firmware.py` AVB0 SPL `0x297A` 复核。
+  - [ ] 待实机刷入对比优化前后 `BOOTPROF` / `boot_progress_*` 耗时。
+
+---
+
 ## 已实机刷入验证（v1.4：v1.3.1 原厂对齐修复 + Droidspaces + WSL2 本地流水线）
 
 - [x] **本地 WSL2（32 核）编译与真机刷入验收通过（满血版 `Droidspaces+KPM` 已刷入 `boot_b`）**：

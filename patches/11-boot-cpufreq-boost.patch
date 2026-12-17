@@ -1,0 +1,104 @@
+From: KernelGKI <kernelgki@local>
+Subject: [PATCH 11/11] cpufreq: override cmdline powersave governor with performance during boot
+
+Qualcomm SM8650 (Pineapple) bootloader passes cpufreq.default_governor=powersave
+on the kernel command line, locking all 8 CPU cores to their minimum frequencies
+(364.8 / 499.2 / 499.2 / 480.0 MHz) from qcom_cpufreq_hw probe (~4.3s) all the
+way until init.kernel.post_boot-pineapple.sh runs on sys.boot_completed=1 (~42s)
+and switches governors to walt.
+
+Override cmdline default_governor=powersave to performance during boot so early
+userspace, 472 kernel module initcalls, F2FS mount/fsck, post-fs-data, Zygote,
+SystemServer, and SystemUI execute at full CPU clock. Normal boot and charger
+mode both transition to walt via init.kernel.post_boot-pineapple.sh; as a hard
+safety net for unexpected modes without userspace governor handover, schedule a
+one-shot delayed_work 60s after late_initcall that restores any policy still
+left on performance (and default_governor) to schedutil.
+
+Zero include/ edits, zero struct changes, zero KMI/ABI/kCFI impact.
+---
+diff --git a/drivers/cpufreq/cpufreq.c b/drivers/cpufreq/cpufreq.c
+index 8e1961f..10e9b71 100644
+--- a/drivers/cpufreq/cpufreq.c
++++ b/drivers/cpufreq/cpufreq.c
+@@ -21,6 +21,7 @@
+ #include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/init.h>
++#include <linux/jiffies.h>
+ #include <linux/kernel_stat.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -30,6 +31,7 @@
+ #include <linux/syscore_ops.h>
+ #include <linux/tick.h>
+ #include <linux/units.h>
++#include <linux/workqueue.h>
+ #include <trace/events/power.h>
+ #include <trace/hooks/cpufreq.h>
+ #include <trace/hooks/thermal.h>
+@@ -2955,6 +2957,49 @@ int cpufreq_unregister_driver(struct cpufreq_driver *driver)
+ }
+ EXPORT_SYMBOL_GPL(cpufreq_unregister_driver);
+ 
++static bool cpufreq_boot_boost_active;
++
++static void cpufreq_boot_boost_fallback(struct work_struct *work)
++{
++	struct cpufreq_policy *policy;
++
++	strscpy(default_governor, "schedutil", CPUFREQ_NAME_LEN);
++
++	cpus_read_lock();
++	if (!cpufreq_driver || !has_target()) {
++		cpus_read_unlock();
++		return;
++	}
++
++	for_each_active_policy(policy) {
++		down_write(&policy->rwsem);
++		if (!policy_is_inactive(policy) && policy->governor &&
++		    !strcmp(policy->governor->name, "performance")) {
++			struct cpufreq_governor *new_gov;
++
++			new_gov = cpufreq_parse_governor("schedutil");
++			if (new_gov) {
++				if (!cpufreq_set_policy(policy, new_gov,
++							CPUFREQ_POLICY_UNKNOWN))
++					pr_info("boot boost fallback: policy%u performance -> schedutil\n",
++						policy->cpu);
++				module_put(new_gov->owner);
++			}
++		}
++		up_write(&policy->rwsem);
++	}
++	cpus_read_unlock();
++}
++static DECLARE_DELAYED_WORK(cpufreq_boot_boost_work, cpufreq_boot_boost_fallback);
++
++static int __init cpufreq_boot_boost_schedule(void)
++{
++	if (cpufreq_boot_boost_active)
++		schedule_delayed_work(&cpufreq_boot_boost_work, msecs_to_jiffies(60000));
++	return 0;
++}
++late_initcall(cpufreq_boot_boost_schedule);
++
+ static int __init cpufreq_core_init(void)
+ {
+ 	struct cpufreq_governor *gov = cpufreq_default_governor();
+@@ -2965,8 +3010,13 @@ static int __init cpufreq_core_init(void)
+ 	cpufreq_global_kobject = kobject_create_and_add("cpufreq", &cpu_subsys.dev_root->kobj);
+ 	BUG_ON(!cpufreq_global_kobject);
+ 
+-	if (!strlen(default_governor))
++	if (!strlen(default_governor)) {
+ 		strncpy(default_governor, gov->name, CPUFREQ_NAME_LEN);
++	} else if (!strcmp(default_governor, "powersave")) {
++		strscpy(default_governor, "performance", CPUFREQ_NAME_LEN);
++		cpufreq_boot_boost_active = true;
++		pr_info("boot boost: overriding cmdline default_governor=powersave -> performance (60s fallback)\n");
++	}
+ 
+ 	return 0;
+ }

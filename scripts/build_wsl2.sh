@@ -92,6 +92,7 @@ if [ ! -d "$SUKISU_DIR/.git" ]; then
   git clone --depth=1 -b builtin https://github.com/SukiSU-Nova/SukiSU-Nova.git "$SUKISU_DIR"
 elif [ "$UPDATE_UPSTREAM" -eq 1 ]; then
   log "Updating SukiSU-Nova (builtin)"
+  git -C "$SUKISU_DIR" checkout -- kernel/feature/sucompat.c 2>/dev/null || true
   git -C "$SUKISU_DIR" pull --ff-only
 fi
 
@@ -158,6 +159,19 @@ build_track() {
   grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
   grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
     sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+  # Silence 235+ per-exec boot pr_info spam from sucompat.c without touching mtime if already patched
+  python3 - "$SUKISU_DIR/kernel/feature/sucompat.c" <<'PYEOF'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+if p.is_file():
+    s = p.read_text(encoding="utf-8")
+    old = 'pr_info("susfs: mark no sucompat checks for pid:'
+    new = 'pr_debug("susfs: mark no sucompat checks for pid:'
+    if old in s:
+        p.write_text(s.replace(old, new, 1), encoding="utf-8", newline="\n")
+        print("  silenced sucompat.c boot pr_info spam")
+PYEOF
 
   if command -v rsync >/dev/null 2>&1; then
     rsync -rc "$SUSFS_DIR/kernel_patches/fs/" fs/
@@ -178,6 +192,7 @@ build_track() {
     "07-selinux-hide-access-seqno.patch"
     "08-meizu-binder-spam-hooks.patch"
     "09-susfs-vfs-inline-fastpath.patch"
+    "11-boot-cpufreq-boost.patch"
   )
   if [ "$with_ds" -eq 1 ]; then
     patches+=("10-droidspaces-sysvipc-kabi.patch")
