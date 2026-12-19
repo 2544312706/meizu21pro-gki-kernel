@@ -1,21 +1,21 @@
 {
   "schema": "llmdoc.meta/v3",
   "baseline": {
-    "revision": "11aff72ac5c915282f18ebb30602d3b3fcc122a9",
-    "verifiedAt": "2026-12-17T10:32:06.480Z"
+    "revision": "b89667fec7ca14dcbcb2d34c72ddc7a04737ebf0",
+    "verifiedAt": "2026-12-19T06:11:35.323Z"
   },
   "documents": {
     "forensics/binary-forensics-pipeline.mdx": {
-      "validatedRevision": "efdab3a9b8991bf0f517b0473c1c1ca226006b5f",
-      "verifiedAt": "2026-12-17T10:39:37.588Z"
+      "validatedRevision": "b89667fec7ca14dcbcb2d34c72ddc7a04737ebf0",
+      "verifiedAt": "2026-12-19T06:11:35.323Z"
     },
     "gki-compat/abi-compatibility.mdx": {
-      "validatedRevision": "efdab3a9b8991bf0f517b0473c1c1ca226006b5f",
-      "verifiedAt": "2026-12-17T10:39:37.588Z"
+      "validatedRevision": "b89667fec7ca14dcbcb2d34c72ddc7a04737ebf0",
+      "verifiedAt": "2026-12-19T06:11:35.323Z"
     },
     "gki-compat/build-and-flash.mdx": {
-      "validatedRevision": "efdab3a9b8991bf0f517b0473c1c1ca226006b5f",
-      "verifiedAt": "2026-12-17T10:39:37.588Z"
+      "validatedRevision": "b89667fec7ca14dcbcb2d34c72ddc7a04737ebf0",
+      "verifiedAt": "2026-12-19T06:11:35.323Z"
     }
   },
   "convergence": {
