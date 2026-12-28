@@ -59,6 +59,7 @@
   - `13-silence-sigurg-and-bpf-audit-spam.patch`：运行期日志降噪与虚假 BPF 审计风暴修复补丁（全变体默认合入，零 `include/` 改动、零权限放宽、零 KMI 漂移）：在 `kernel/signal.c` 仅对同线程组内（`same_thread_group(current, p)`）发送的 `SIGURG (23)` 跳过 `trace_android_vh_do_send_sig_info()`（保留跨进程与其他全部信号追踪），消除 Go 进程（`clash`/`scene-daemon` 等）触发的 `mz_debug_vendor_hooks` 刷屏；在 `kernel/bpf/syscall.c` 引入 Linux 上游 `__sys_bpf()` 修复，将 `bpf_capable()` 移入 `(cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD)` 并前置 `sysctl_unprivileged_bpf_disabled` 短路，彻底终结 `/system/bin/commtracer` 引发的每秒 ~312 次虚假 `avc: denied { bpf }` 审计风暴。
 - `modules/mz21pro_haptic_f0_fix/`：个人可选零挂载 KSU 模块，用于在原厂 `haptic_aac.ko` 延迟加载通用固件覆写 130 Hz 后自动恢复本机 `private` 分区的出厂 LRA F0 校准值（仅收录于仓库自用，不随 Release 分发）。
 - `modules/A-FLYme_Battery_Status/`：个人自用修复版 KSU 模块（基于 `AieXile` 的 `A-FLYme电池健康度`），修复 `meizu21Pro` 大小写不匹配导致售后健康度显示 `N/A`、修正 `BA481` 容量基准对齐原厂 `mz_chg_interface.ko` 官方 SOH 口径，并修复 SukiSU/KSU 下 `busybox crond` 整点定时刷新（仅收录于仓库自用，不随 Release 分发）。
+- `modules/mfga_win11_emoji_zm/`：个人自用 MFGA Win11 Fluent Emoji（`seguiemj.ttf` COLRv1 叠加回退 + 裁剪国旗与非 Emoji 单色符号）与 SUSFS 零挂载加固补丁（`skip_mount` + `open_redirect`/`sus_map` 二次加固），附带搜狗输入法魅族版免改 APK 的 Direct2D 64×64 表情渲染部署脚本（纯源码/脚本，不含闭源字体与 zip，不随 Release 分发）。
 - `configs/`：
   - `meizu21pro-smartswap-sukisu.fragment`：基础 Kconfig 碎片（SukiSU-Nova + SUSFS + KPM + 原厂对齐，保留原厂 SmartSwap）。
   - `droidspaces.fragment`：Droidspaces（GKI kABI-safe）可选 Kconfig 碎片（与 `patches/10-droidspaces-sysvipc-kabi.patch` 配对）。
