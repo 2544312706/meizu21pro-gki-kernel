@@ -1,5 +1,5 @@
 ---
-description: "魅族 21 Pro（12.7.0.0A，6.1.25）GKI ABI 与运行时契约：LKM/GKI 分界、ABI 根因、SmartSwap、kCFI、Droidspaces ANDROID_KABI_RESERVE 与 CFS_BANDWIDTH 禁忌、SUSFS/SELinux seqno、cpufreq powersave、kcompactd/vibrator、SIGURG/commtracer bpf，以及 full-symvers 与 STOCK_EXTRA_VMSCAN_EXPORTS 门禁盲区。"
+description: "魅族 21 Pro（12.7.0.0A，6.1.25）GKI ABI 与运行时契约：LKM/GKI 分界、ABI 根因、SmartSwap、kCFI、Droidspaces ANDROID_KABI_RESERVE 与 CFS_BANDWIDTH 禁忌、SUSFS priority UID 隔离（替 fgetpriority.ko）/SELinux seqno、cpufreq powersave、kcompactd/vibrator、SIGURG/commtracer bpf，以及 full-symvers 与 STOCK_EXTRA_VMSCAN_EXPORTS 门禁盲区。"
 kind: architecture
 code:
   paths:
@@ -21,6 +21,7 @@ code:
     - patches/11-boot-cpufreq-boost.patch
     - patches/12-mm-compaction-and-haptic-swap-opt.patch
     - patches/13-silence-sigurg-and-bpf-audit-spam.patch
+    - patches/14-susfs-default-priority-uid-isolation.patch
     - configs/meizu21pro-smartswap-sukisu.fragment
     - configs/droidspaces.fragment
 relations:
@@ -62,8 +63,9 @@ relations:
 
 ## Kconfig 不变量与第三方补丁边界
 
-- **布局隔离与 Kconfig 约束**：双层碎片由 `scripts/verify_kconfig.py` 双模式守卫；核心约束为无 LTO（`CONFIG_LTO_NONE=y`）Clang kCFI + `KASAN_HW_TAGS`，禁裁剪自定义导出及移位 `mm_struct`/`PG_*` 开关。除原厂复刻（`01..04`）与尾槽特例 `patches/10` 外禁改公共结构体（`00`/`05`/`07`/`09`/`11..13` 零 `include/` 改动，`06`/`08`/`11..13` 零新增导出）。
+- **布局隔离与 Kconfig 约束**：双层碎片由 `scripts/verify_kconfig.py` 双模式守卫；核心约束为无 LTO（`CONFIG_LTO_NONE=y`）Clang kCFI + `KASAN_HW_TAGS`，禁裁剪自定义导出及移位 `mm_struct`/`PG_*` 开关。除原厂复刻（`01..04`）与尾槽特例 `patches/10` 外禁改公共结构体（`00`/`05`/`07`/`09`/`11..14` 零 `include/` 改动，`06`/`08`/`11..14` 零新增导出）。
 - **SUSFS 快路径与静默日志（`patches/05`/`09`）**：`05` 在 `fs/readdir.c` 前置 app UID 短路防 `inode_hash_lock` 争用，`static_key` 默认 NOP 静默可切；`09` 因 `CONFIG_LTO_NONE=y` 阻跨 TU 内联，依 FUSE/普通 inode 同址与 `i_mapping->flags` 不变量，在 VFS/proc 热路径注 TU 局部 `static inline` `test_bit` 快路径（替 `05` `task_mmu` 检查）。
+- **SUSFS 默认跨 App 优先级 UID 隔离（`patches/14`）**：仅改 `fs/susfs.c` (`susfs_is_priority_uid_filtered`, `susfs_resolve_isolated_owner_uid`)，替换默认空 `priority_uid_filter_bitmap` 以零配置默认隔离替代外置 `fgetpriority.ko`（需 `CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y` 与 `00` 的 `setpriority`/`getpriority`/`ioprio_*` 钩子；**绕过 `ksu_susfs set_priority_uid_filter` 且无运行期开关**，停用须构建期移出 `14` 或关 Kconfig）。仅滤目标 `uid % 100000` 为 `10000..19999`，恒放行显式自查 `uid == caller_uid`（防 `block/ioprio.c` 对 `who == getuid()` 误拦）、非 `init_user_ns`（保 Droidspaces）与非 App/非隔离调用方（含次用户系统 UID 如 `1001000`）；屏蔽 App（`10000..19999`）跨用户互探；隔离进程（`90000..99999`）在调用方 `rcu_read_lock()` 下做 `depth < 16` 有界 `real_parent` 回溯仅放行所属 `app_zygote` 宿主 UID（普通 `isolatedProcess` 全拦，超 16 层同 UID 链 fail-closed 返 0 拒访）。
 - **SELinux 委托与 `avd.seqno`（`patches/07`）**：KSU 递增 `latest_granting` 不更 `status_page->policyload` 致 SUSFS `avd.seqno` 失配。对 app UID（`>=10000`），开 `selinux_hide` 优先委托非空 `backup_sepolicy`（不可用则强置 `avd.seqno=1`），关时钳位 `policyload`。`extern` 耦合 SukiSU-Nova `builtin` 非 `static` 符号，改名/加 `static` 即断链。
 
 ## 运行期调频、内存整理与降噪契约（`patches/11..13`）
@@ -74,5 +76,5 @@ relations:
 
 ## 门禁盲区与过渡事实
 
-- **门禁盲区**：`audit_abi.py` 静态抽样不验 11 项魅族 `__tracepoint_*` 精确 CRC；CI 借 `--full-symvers`（`*-full-symvers.json`）无原厂镜像覆齐全部 3,281 项 `.ko` 导入（含 11 项 `__tracepoint_*` 与 `wait_spam_info`），本地 `build_wsl2.sh` 仍读三分区镜像且缺件静默跳过。因无原厂 `.ko` 导入，`STOCK_EXTRA_VMSCAN_EXPORTS` 即使 `--full-symvers` 下仍只验存在不验精确 CRC；全门禁不验 `EXPORT_SYMBOL`/`_GPL` 与 `05`/`07`/`09`/`11..13` 语义；`verify_kconfig.py` 未覆 4 项 UFW/Fail2ban、基础模式不强查 `SYSVIPC=n`/`DEVTMPFS_MOUNT=n`，未验 `LOCALVERSION`/`LTO_NONE`/`NFC=m`/SUSFS 子开关（核 `kernel.config`）。
+- **门禁盲区**：`audit_abi.py` 静态抽样不验 11 项魅族 `__tracepoint_*` 精确 CRC；CI 借 `--full-symvers`（`*-full-symvers.json`）无原厂镜像覆齐全部 3,281 项 `.ko` 导入（含 11 项 `__tracepoint_*` 与 `wait_spam_info`），本地 `build_wsl2.sh` 仍读三分区镜像且缺件静默跳过。因无原厂 `.ko` 导入，`STOCK_EXTRA_VMSCAN_EXPORTS` 即使 `--full-symvers` 下仍只验存在不验精确 CRC；全门禁不验 `EXPORT_SYMBOL`/`_GPL` 与 `05`/`07`/`09`/`11..14` 语义；`verify_kconfig.py` 未覆 4 项 UFW/Fail2ban、基础模式不强查 `SYSVIPC=n`/`DEVTMPFS_MOUNT=n`，未验 `LOCALVERSION`/`LTO_NONE`/`NFC=m`/SUSFS 子开关（核 `kernel.config`）。
 - **过渡事实**：`specs/meizu21pro-12.7.0.0A-abi-baseline.json` 仍为 HEAD STG 快照（未收 6.1.25 差异与 kCFI，以 `patches/03..08` 与脚本为准；基于 `2023-10` 重建后退役）。任一 OTA 须按 `forensics/binary-forensics-pipeline.mdx` 重审。

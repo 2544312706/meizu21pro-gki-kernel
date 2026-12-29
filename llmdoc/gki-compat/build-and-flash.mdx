@@ -44,7 +44,7 @@ relations:
 
 基于 `deprecated/android14-6.1-2023-10` + `clang-r487747c`，严格按序：
 
-1. **补丁硬序与集成**：合入 SukiSU-Nova (`builtin`) 与 `susfs4ksu`，按 `00..09, 11..13[+10]` 应用（`05`/`07` 依 `00`，`06`/`08` 改 `04`，`09` 改 `05` `task_mmu.c`，`10` 仅 Droidspaces 配 `droidspaces.fragment`，`11..13` 正交），**删 `android/abi_gki_protected_exports_*` 并 `touch .scmversion`**。两陷阱：
+1. **补丁硬序与集成**：合入 SukiSU-Nova (`builtin`) 与 `susfs4ksu`，按 `00..09, 11..14[+10]` 应用（`05`/`07`/`14` 依 `00` 且 `05`/`14` 改上游 `fs/susfs.c`，`06`/`08` 改 `04`，`09` 改 `05` `task_mmu.c`，`10` 仅 Droidspaces 配 `droidspaces.fragment`，`11..14` 正交），**删 `android/abi_gki_protected_exports_*` 并 `touch .scmversion`**。两陷阱：
    - **`$KERNEL_DIR/KernelSU` 非软链清理（`build_wsl2.sh`）**：`git clean -fd` 不清嵌套 git，`ln -sfn` 遇实目录建嵌套软链编旧码；先删非软链目录。
    - **`sucompat.c` 静默与脏树**：WSL2/CI 均将 `KernelSU/kernel/feature/sucompat.c` 开机 `pr_info` 降 `pr_debug`；WSL2 原位改缓存，`--update-upstream` 先 checkout `sucompat.c` 再 `pull --ff-only`。
 2. **门禁 1 与身份对齐**：合碎片（Droidspaces 加 `droidspaces.fragment`），锁 `CONFIG_LOCALVERSION="-android14-11-maybe-dirty"`、禁 `LOCALVERSION_AUTO`、`olddefconfig` 后跑 `verify_kconfig.py`。对齐原厂 4 项 `KBUILD_BUILD_*`（防 `Tampered kernel`），先 `headers_install` 至 `out/usr` 再 `KCFLAGS="-D__ANDROID_COMMON_KERNEL__"` 编译。
@@ -59,7 +59,7 @@ relations:
 
 ## 风险、重打包与 AVB0 SPL 硬契约
 
-- **分支与上游风险**：跳 `patches/03` 内置 ZRAM 破 Kconfig 与 `--require-smartswap` 门禁。自动发布仅锁 `sukisu_ref`，`susfs4ksu`/`SukiSU_patch`/`AnyKernel3` 及留空仍跟 HEAD；上游改 `fs/susfs.c`、`AS_FLAGS_SUS_*`/FUSE 或 `backup_sepolicy` 破 `05`/`09`/`07`，改 `sucompat.c` 提示串致静默空转（CI 仅打非致命 `WARN`）。KPM 在门禁 2~4 后改二进制（盲区见 `abi-compatibility.mdx`）。
+- **分支与上游风险**：跳 `patches/03` 内置 ZRAM 破 Kconfig 与 `--require-smartswap` 门禁。自动发布仅锁 `sukisu_ref`，`susfs4ksu`/`SukiSU_patch`/`AnyKernel3` 及留空仍跟 HEAD；上游改 `fs/susfs.c`、`AS_FLAGS_SUS_*`/FUSE 或 `backup_sepolicy` 破 `05`/`09`/`07`/`14`，改 `sucompat.c` 提示串致静默空转（CI 仅打非致命 `WARN`）。KPM 在门禁 2~4 后改二进制（盲区见 `abi-compatibility.mdx`）。
 - **重打包、模板与 Gate 5（`repack_boot_v4.py`）**：仅受 Header v4 无 ramdisk 源（`--stock-boot` 或 `--boot-template` `*-boot-v4-template.json`）+ 未压缩 ARM64 `Image`（**禁 ramdisk**）。`--export-template` 对非 v4/非零 ramdisk/`header_size!=1584`/缺 `rollback_index` 或属性 fail-closed；`--verify-boot`（Gate 5）验 96 MB、v4/`sig_size==0`、`os_version`、ARM64 magic、`AVBf`/`AVB0` `rollback_index`/逐字节属性（`SPL:0x297A`）与 SHA-256（省模板默认硬编码 `12.7.0.0A`，OTA 必重导，见 `forensics/binary-forensics-pipeline.mdx`）。
 - **`--with-unsigned-avb`（默认 `False`）与禁盲刷空 `vbmeta`**：漏传剥 `AVBf` 被解锁 ABL 拒载退 Fastboot，且丢原厂属性致 **`SPL` `0x297A`→`0x17A`** 令 KeyMint 拒解 `/data` 退 Recovery（`build_wsl2.sh`/CI 已附带）。常规仅刷 `boot`（LKM 切换复原 `init_boot`），盲刷空 `vbmeta` 易破分区或触发擦除。
 
@@ -68,4 +68,4 @@ relations:
 - **两层真机验收（严禁仅凭 `dmesg` 崩溃关键字零命中判无错）**：
   - **① 崩溃与 ABI 冒烟（开机即查）**：`UefiLog0` `SPL:0x297A` 与 `/data` 解密；`/proc/version` 同原厂；`dmesg` 零 `Unknown symbol`/CRC/`CFI failure`/`Oops`/`BUG:`；`ksud kpm version` `0xe00`；`vendor.meizu.smart_zram.init_ok=true`；外设与原厂 hook（`Droidspaces-KPM` 追加 `unshare -p -f -i -u -m` 与 `unshare -U -r`）。
   - **② 定量运行期健康度（稳定及常规负载后复核，防非致命与压力诱发型退化）**：核 `BOOTPROF`/`boot_completed` 耗时与各簇 `scaling_governor` 交接 `walt`（未滞留 `powersave`/`performance`）；统计 `dmesg` 高频噪声前排（防 `KERN_INFO` 挤出早期日志，如 `sucompat`/SUSFS/同进程 `SIGURG`）与 `audit_lost`，并**联查 `logcat` 聚合 SELinux AVC 频率**（Android `logd` 经 netlink 抽离 AVC，单查 `dmesg` 会漏审计风暴）；查 `/proc/vmstat` `pgmigrate_fail`/`pgmigrate_success`、关键 HAL（`/vendor/bin/*vibrator*`）`VmSwap` 及按累计 CPU 排 `kcompactd0`/`kswapd0`/`logd` 热点。
-- **排障序**：先 fastboot 复原原厂 `boot`（必要时 `init_boot`）或切槽，按序隔离：① `--with-unsigned-avb` 与 `SPL:0x297A` → ② 未注 KPM 基准隔离 KPM，或换 `KPM` 隔离 Droidspaces → ③ 隔离 `06`/`08`/`09`，运行期异常隔离零 KMI `11..13` → ④ 核 `kernel.config` 与盲区。
+- **排障序**：先 fastboot 复原原厂 `boot`（必要时 `init_boot`）或切槽，按序隔离：① `--with-unsigned-avb` 与 `SPL:0x297A` → ② 未注 KPM 基准隔离 KPM，或换 `KPM` 隔离 Droidspaces → ③ 隔离 `06`/`08`/`09`，运行期异常隔离零 KMI `11..14` → ④ 核 `kernel.config` 与盲区。
