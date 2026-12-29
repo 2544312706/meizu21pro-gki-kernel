@@ -256,7 +256,8 @@ jobs:
             "$GITHUB_WORKSPACE/repo/patches/09-susfs-vfs-inline-fastpath.patch" \
             "$GITHUB_WORKSPACE/repo/patches/11-boot-cpufreq-boost.patch" \
             "$GITHUB_WORKSPACE/repo/patches/12-mm-compaction-and-haptic-swap-opt.patch" \
-            "$GITHUB_WORKSPACE/repo/patches/13-silence-sigurg-and-bpf-audit-spam.patch"; do
+            "$GITHUB_WORKSPACE/repo/patches/13-silence-sigurg-and-bpf-audit-spam.patch" \
+            "$GITHUB_WORKSPACE/repo/patches/14-susfs-default-priority-uid-isolation.patch"; do
             echo "==> Applying $(basename "$p")"
             git apply --check "$p"
             git apply "$p"

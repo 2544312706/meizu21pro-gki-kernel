@@ -1,0 +1,116 @@
+From: KernelGKI <kernelgki@local>
+Subject: [PATCH 14/14] susfs: enforce default blanket cross-app priority UID isolation
+
+SUSFS v2.4.0 compiles CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y into the
+PRIO_USER / IOPRIO_WHO_USER paths of setpriority/getpriority/ioprio_set/
+ioprio_get, but priority_uid_filter_bitmap starts NULL at boot so nothing
+is hidden unless userspace manually maintains a package-name list via
+`ksu_susfs set_priority_uid_filter`.
+
+Replace the lookup in susfs_is_priority_uid_filtered() with zero-config,
+blanket cross-app priority UID isolation (superseding standalone
+fgetpriority.ko without an out-of-tree LKM or runtime .text patching):
+1. Target UIDs outside 10000..19999 (mod 100000, e.g. root=0, system=1000,
+   isolated UIDs) remain untouched so standard sanity checks pass.
+2. Explicit self-queries (uid == caller_uid) are always allowed (fixing
+   block/ioprio.c which invokes the hook for any who != 0, including
+   who == getuid()).
+3. Non-init user namespaces (Droidspaces containers) and non-app callers
+   (caller_app_id < 10000, including secondary-user system UIDs like
+   1001000) are never filtered.
+4. Android app callers (caller_app_id in 10000..19999) cannot probe any
+   other app UID (10000..19999, across all Android users).
+5. Isolated callers (caller_app_id in 90000..99999) use an O(1) bounded
+   RCU real_parent walk (avoiding for_each_process) to permit only their
+   own app_zygote owner UID; regular isolatedProcess callers (parent
+   zygote=0) are blocked from probing all 10000..19999 app UIDs.
+
+Zero include/ edits, zero new exported symbols, zero KMI/kCFI drift.
+
+---
+diff --git a/fs/susfs.c b/fs/susfs.c
+--- a/fs/susfs.c
++++ b/fs/susfs.c
+@@ -24,6 +24,7 @@
+ #include <linux/bitmap.h>
+ #include <linux/limits.h>
+ #include <linux/rcupdate.h>
++#include <linux/user_namespace.h>
+ #include <linux/string.h>
+ #include <linux/hash.h>
+ #include <linux/susfs.h>
+@@ -2184,28 +2185,60 @@ void susfs_parse_priority_app_strings(void) {
+ 	}
+ }
+ 
++static __always_inline uid_t susfs_resolve_isolated_owner_uid(uid_t caller_uid) {
++	struct task_struct *p = current;
++	int depth;
++
++	for (depth = 0; depth < 16; depth++) {
++		struct task_struct *parent = rcu_dereference(p->real_parent);
++		uid_t puid;
++
++		if (!parent || parent == p)
++			break;
++		puid = task_uid(parent).val;
++		if (puid != caller_uid)
++			return puid;
++		p = parent;
++	}
++	return 0;
++}
++
+ /*
+- * Lockless lookup for the getpriority/setpriority syscall path.
+- * Returns true if the uid is hidden by the priority uid filter.
++ * Lockless lookup for the getpriority/setpriority/ioprio_get/ioprio_set
++ * syscall paths (PRIO_USER / IOPRIO_WHO_USER).
++ * Enforce blanket cross-app priority UID isolation for init_user_ns Android
++ * apps (10000..19999) and isolated processes (90000..99999) by default,
++ * replacing standalone fgetpriority.ko with zero manual package-list setup.
+  */
+ bool susfs_is_priority_uid_filtered(uid_t uid) {
+-	struct susfs_priority_uid_filter_bitmap *bitmap;
++	const struct cred *cred = current_cred();
++	uid_t caller_uid = cred->uid.val;
++	uid_t caller_app_id = caller_uid % 100000;
++	uid_t target_app_id = uid % 100000;
+ 
+-	uid_t app_id = uid % 100000;
+-
+-	if (app_id < SUSFS_UID_FILTER_MIN_UID ||
+-		app_id > SUSFS_UID_FILTER_MAX_UID)
++	if (target_app_id < SUSFS_UID_FILTER_MIN_UID ||
++	    target_app_id > SUSFS_UID_FILTER_MAX_UID)
+ 		return false;
+ 
+-	/* no need rcu_read_lock() and rcu_read_unlock() here as caller already holds it */
+-	bitmap = rcu_dereference(priority_uid_filter_bitmap);
+-	if (likely(bitmap)) {
+-		if (test_bit(app_id - SUSFS_UID_FILTER_MIN_UID, bitmap->bits)) {
+-			//SUSFS_LOGI("uid '%u' is filtered\n", uid);
+-			return true;
+-		}
++	/* Never hide an app's own UID (block/ioprio.c calls this for any who != 0). */
++	if (uid == caller_uid)
++		return false;
++
++	/* Keep Droidspaces / non-init user namespaces untouched. */
++	if (cred->user_ns != &init_user_ns)
++		return false;
++
++	if (caller_app_id >= SUSFS_UID_FILTER_MIN_UID &&
++	    caller_app_id <= SUSFS_UID_FILTER_MAX_UID)
++		return true;
++
++	/* Isolated callers (90000..99999): allow only own app_zygote owner UID. */
++	if (caller_app_id >= 90000 && caller_app_id <= 99999) {
++		if (susfs_resolve_isolated_owner_uid(caller_uid) == uid)
++			return false;
++		return true;
+ 	}
+ 
+ 	return false;
+ }
+ #endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER

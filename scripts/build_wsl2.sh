@@ -198,6 +198,7 @@ PYEOF
     "11-boot-cpufreq-boost.patch"
     "12-mm-compaction-and-haptic-swap-opt.patch"
     "13-silence-sigurg-and-bpf-audit-spam.patch"
+    "14-susfs-default-priority-uid-isolation.patch"
   )
   if [ "$with_ds" -eq 1 ]; then
     patches+=("10-droidspaces-sysvipc-kabi.patch")
