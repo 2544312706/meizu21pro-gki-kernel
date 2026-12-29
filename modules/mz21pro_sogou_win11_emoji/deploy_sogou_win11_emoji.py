@@ -14,7 +14,6 @@ import argparse
 import glob
 import hashlib
 import io
-import os
 import re
 import shutil
 import struct
@@ -29,8 +28,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 CPP_SRC = SCRIPT_DIR / "render_win11_emoji.cpp"
 PKG = "com.sohu.inputmethod.sogou.meizu"
 APK_PATH = "/system/app/SogouInputMz/SogouInputMz.apk"
-BACKUP_PATH = "/data/adb/MFGA/sogou_emoji_backup.tar.gz"
-OVERLAY_PATH = "/data/adb/MFGA/sogou_win11_emoji.tar.gz"
+STORE_DIR = "/data/adb/sogou_win11_emoji"
+BACKUP_PATH = f"{STORE_DIR}/sogou_emoji_backup.tar.gz"
+LEGACY_BACKUP_PATH = "/data/adb/MFGA/sogou_emoji_backup.tar.gz"
+OVERLAY_PATH = f"{STORE_DIR}/sogou_win11_emoji.tar.gz"
 SKIN_HEXES = ["1F3FB", "1F3FC", "1F3FD", "1F3FE", "1F3FF"]
 BASE_EM_PX = 148.0  # Measured full-em emoji extent at 150pt on 256x256 canvas
 
@@ -120,7 +121,13 @@ def cmd_deploy(version_tag: str, skip_backup: bool):
         backup_line = (
             ""
             if skip_backup
-            else f'if [ ! -f "{BACKUP_PATH}" ]; then mkdir -p /data/adb/MFGA && tar -czf "{BACKUP_PATH}" -C "$D" sogou/emojipackage expression/candidate_emoji; fi'
+            else (
+                f'mkdir -p "{STORE_DIR}"\n'
+                f'if [ ! -f "{BACKUP_PATH}" ]; then\n'
+                f'  if [ -f "{LEGACY_BACKUP_PATH}" ]; then cp -f "{LEGACY_BACKUP_PATH}" "{BACKUP_PATH}"; '
+                f'else tar -czf "{BACKUP_PATH}" -C "$D" sogou/emojipackage expression/candidate_emoji; fi\n'
+                f"fi"
+            )
         )
         pull_sh = f"""
 set -e
@@ -276,7 +283,7 @@ set -e
 D=/data/data/{PKG}/files
 OWNER=$(stat -c '%u:%g' "$D/sogou/emojipackage")
 CTX=$(stat -c '%C' "$D/sogou/emojipackage")
-mkdir -p /data/adb/MFGA
+mkdir -p "{STORE_DIR}"
 cp -f /data/local/tmp/sogou_win11_emoji.tar.gz "{OVERLAY_PATH}"
 tar -xzf "{OVERLAY_PATH}" -C "$D"
 rm -f /data/local/tmp/sogou_win11_emoji.tar.gz
@@ -296,16 +303,18 @@ echo "DEPLOY_OK owner=$OWNER ctx=$CTX"
 def cmd_restore():
     restore_sh = f"""
 set -e
-[ -f "{BACKUP_PATH}" ] || {{ echo "Backup not found: {BACKUP_PATH}"; exit 1; }}
+BK="{BACKUP_PATH}"
+[ -f "$BK" ] || BK="{LEGACY_BACKUP_PATH}"
+[ -f "$BK" ] || {{ echo "Backup not found: {BACKUP_PATH} / {LEGACY_BACKUP_PATH}"; exit 1; }}
 D=/data/data/{PKG}/files
 OWNER=$(stat -c '%u:%g' "$D/sogou/emojipackage")
 CTX=$(stat -c '%C' "$D/sogou/emojipackage")
 rm -rf "$D/sogou/emojipackage" "$D/expression/candidate_emoji"
-tar -xzf "{BACKUP_PATH}" -C "$D"
+tar -xzf "$BK" -C "$D"
 chown -R "$OWNER" "$D/sogou/emojipackage" "$D/expression/candidate_emoji"
 chcon -R "$CTX" "$D/sogou/emojipackage" "$D/expression/candidate_emoji"
 am force-stop {PKG}
-echo "RESTORE_OK owner=$OWNER ctx=$CTX"
+echo "RESTORE_OK backup=$BK owner=$OWNER ctx=$CTX"
 """
     print(run_adb_su(restore_sh).strip())
 

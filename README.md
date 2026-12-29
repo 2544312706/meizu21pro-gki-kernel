@@ -60,7 +60,7 @@
   - `14-susfs-default-priority-uid-isolation.patch`：SUSFS 默认全 App 跨 UID 优先级查询隔离补丁（全变体默认合入，零 `include/` 改动、零新增导出、零 KMI 漂移）：在 `fs/susfs.c` 升级 `susfs_is_priority_uid_filtered()`，使 `getpriority`/`setpriority`/`ioprio_get`/`ioprio_set` 对 `init_user_ns` 内普通 App（`10000..19999`）与隔离进程（`90000..99999`，O(1) 回溯 `real_parent` 仅放行其所属 `app_zygote` 宿主 UID）默认屏蔽所有其他 App UID（保留自查、系统/root 目标 UID 及 Droidspaces 非初始 `user_ns`），免维护包名名单且直接替代外置 `fgetpriority.ko`。
 - `modules/mz21pro_haptic_f0_fix/`：个人可选零挂载 KSU 模块，用于在原厂 `haptic_aac.ko` 延迟加载通用固件覆写 130 Hz 后自动恢复本机 `private` 分区的出厂 LRA F0 校准值（仅收录于仓库自用，不随 Release 分发）。
 - `modules/A-FLYme_Battery_Status/`：个人自用修复版 KSU 模块（基于 `AieXile` 的 `A-FLYme电池健康度`），修复 `meizu21Pro` 大小写不匹配导致售后健康度显示 `N/A`、修正 `BA481` 容量基准对齐原厂 `mz_chg_interface.ko` 官方 SOH 口径，并修复 SukiSU/KSU 下 `busybox crond` 整点定时刷新（仅收录于仓库自用，不随 Release 分发）。
-- `modules/mfga_win11_emoji_zm/`：个人自用 MFGA Win11 Fluent Emoji（`seguiemj.ttf` COLRv1 叠加回退 + 裁剪国旗与非 Emoji 单色符号）与 SUSFS 零挂载加固补丁（`skip_mount` + `open_redirect`/`sus_map` 二次加固），附带搜狗输入法魅族版免改 APK 的 Direct2D 64×64 表情渲染部署脚本（纯源码/脚本，不含闭源字体与 zip，不随 Release 分发）。
+- `modules/mz21pro_sogou_win11_emoji/`：个人自用搜狗输入法魅族版 Win11 Fluent Emoji 替换工具（免改 APK、免重签名、零挂载，基于 Win11 Direct2D 超采样渲染 64×64 透明 PNG 替换面板与打字候选栏，保留 259 个彩色国旗并支持一键还原；纯源码/脚本，不随 Release 分发）。
 - `configs/`：
   - `meizu21pro-smartswap-sukisu.fragment`：基础 Kconfig 碎片（SukiSU-Nova + SUSFS + KPM + 原厂对齐，保留原厂 SmartSwap）。
   - `droidspaces.fragment`：Droidspaces（GKI kABI-safe）可选 Kconfig 碎片（与 `patches/10-droidspaces-sysvipc-kabi.patch` 配对）。
