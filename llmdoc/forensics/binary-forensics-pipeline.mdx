@@ -17,23 +17,23 @@ relations:
 
 ## 设计决策与职责边界
 
-工具链刻意**仅用 Python 标准库**（零 `dump.erofs`/`readelf`/`pahole`/`unpack_bootimg` 依赖），确保 Windows/Linux 宿主机直接从解包镜像复现 ABI 结论；新脚本须延续此约束。
+全链刻意**仅用 Python 标准库**（零外部二进制依赖），确保宿主机直接从解包镜像复现 ABI 结论；新增脚本须延续此约束。
 
 - `scripts/inspect_firmware.py` 仅查 OTA 元数据、`boot`/`init_boot` 头、`IKCONFIG` 与 AVB/vbmeta，**不解析 `vendor_boot.img`**。
-- `scripts/audit_abi.py` 负责三分区 `.ko`（含 `vendor_boot`）提取、跨分区级联、基线/全量导出（`--export-baseline`/`--export-full-symvers`）与 `Module.symvers` 门禁；只读底层与结构偏移分别归 `scripts/erofs_reader.py`（EROFS/LZ4 legacy/cpio）与 `scripts/diff_btf.py`（`boot.img` BTF 对 AOSP `.stg`）。
+- `scripts/audit_abi.py` 负责三分区 `.ko`（含 `vendor_boot`）级联审计、基线/全量导出与 `Module.symvers` 门禁；底层只读镜像解析与 BTF 结构对比分别归 `scripts/erofs_reader.py` 与 `scripts/diff_btf.py`。
 
 ## 非显而易见的失败语义
 
 - **EROFS**：仅支持 4KB LZ4；遇 `BIG_PCLUSTER` 抛 `NotImplementedError`，遍历**静默跳过符号链接**等非普通节点。
-- **IKCONFIG**：线性扫描未压缩内核；关闭内嵌配置或内核二次压缩时**静默缺失**不报错。
-- **`vendor_boot` 硬编码偏移**：`audit_abi.py` (`load_device_modules`) 按固定头偏移定位 ramdisk，头版本布局变更时静默错位。
-- **级联按去前缀文件名聚合**：`run_audit` 仅对 `vmlinux` 符号比 CRC，不动点传播按去分区前缀文件名聚合——`vendor_boot` 与 `vendor_dlkm` 同名模块共享失败状态且仅计一次。
-- **`--export-full-symvers` 冲突 fail-closed**：仅收非模块内提供 `vmlinux` 导入符号；多模块 CRC 冲突即退出 1 阻断。
-- **BTF diff 边界**：须未压缩内核（否则 `ValueError`）；仅比同名 `struct`，忽略 enum 名与 `int`/`s32` 差异，**不查枚举取值与函数原型变更**。
+- **IKCONFIG**：线性扫描未压缩内核；关内嵌配置或二次压缩时**静默缺失**不报错。
+- **`vendor_boot` 硬编码偏移**：`audit_abi.py` (`load_device_modules`) 按固定头偏移定位 ramdisk，头布局变更时静默错位。
+- **去前缀级联聚合**：`run_audit` 仅对 `vmlinux` 符号比 CRC，按去分区前缀文件名传播——`vendor_boot` 与 `vendor_dlkm` 同名模块共享失败状态且仅计一次。
+- **`--export-full-symvers` 冲突 fail-closed**：仅收 `vmlinux` 导入符号；多模块 CRC 冲突即退出 1 阻断。
+- **BTF diff 盲区**：须未压缩内核（否则 `ValueError`）；仅比同名 `struct` 布局，忽略 enum 名与 `int`/`s32` 差异，**不查枚举取值与函数原型变更**。
 
 ## OTA 回归与硬编码陷阱
 
-新 OTA 按序执行：`inspect_firmware.py` → `audit_abi.py --stg` → `diff_btf.py --stg`，同步更新 `gki-compat/abi-compatibility.mdx` 与 CI 规格。
+新 OTA 按序执行 `inspect_firmware.py` → `audit_abi.py --stg` → `diff_btf.py --stg`，并同步更新 `gki-compat/abi-compatibility.mdx` 与 CI 规格。
 
-- **硬编码元数据与 OTA 再导出**：`--export-baseline`（设备元数据/硬件关键集/根因/Kconfig 不变量）与 `export_full_symvers`（`"firmware": "Flyme 12.7.0.0A"`）均硬编码固件信息；新 OTA 须先改源码再重导 `*-full-symvers.json` 与 `repack_boot_v4.py --export-template` 的 `*-boot-v4-template.json`（见 `gki-compat/build-and-flash.mdx`）并更新工作流与 `--verify-boot` 默认路径，否则 CI 门禁 4/5 沿用旧 CRC/AVB0 SPL。
-- **顶层门禁常量不随 `--baseline` 联动**：`audit_abi.py` 硬编码 `CORE_KMI_SENTINELS`、`SMARTSWAP_EXPORTS`（精确 CRC）与 `STOCK_EXTRA_VMSCAN_EXPORTS`，更新基线须同步维护，否则 `--verify-symvers` 仍验旧契约。
+- **硬编码元数据与再导出**：`audit_abi.py` 的基线导出与 `export_full_symvers` 均硬编码固件元数据（`12.7.0.0A`）；新 OTA 须先改源码再重导 `*-full-symvers.json`，并按 `gki-compat/build-and-flash.mdx` 重导 `*-boot-v4-template.json` 及更新默认路径，否则 CI 门禁 4/5 沿用旧契约。
+- **顶层常量不随 `--baseline` 联动**：`audit_abi.py` 硬编码 `CORE_KMI_SENTINELS`、`SMARTSWAP_EXPORTS`（精确 CRC）与 `STOCK_EXTRA_VMSCAN_EXPORTS`，更新基线须同步维护，否则 `--verify-symvers` 仍验旧契约。
