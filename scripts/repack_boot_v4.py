@@ -63,7 +63,7 @@ def build_unsigned_avb_boot(
 ) -> bytes:
     """Append a valid unsigned AVB0 hash descriptor + stock AVB properties + AVBf footer."""
     rb_idx, rb_loc, extra_descs = avb_meta if avb_meta is not None else extract_stock_avb_metadata(stock)
-    salt = hashlib.sha256(b"meizu21pro-sukisu-gki-boot").digest()
+    salt = hashlib.sha256(b"meizu21pro-bakasu-gki-boot").digest()
     digest = hashlib.sha256(salt + boot_body).digest()
     part_name = b"boot"
     hash_alg = b"sha256" + b"\x00" * 26
@@ -347,7 +347,7 @@ def main() -> None:
         default=None,
         help="Verify a repacked boot.img against --boot-template (size, Header v4, AVB0 SPL & SHA-256)",
     )
-    ap.add_argument("--kernel", type=Path, help="Compiled ARM64 Image (after KPM patch_linux)")
+    ap.add_argument("--kernel", type=Path, help="Compiled ARM64 Image")
     ap.add_argument("--out", type=Path, help="Output repacked boot.img path")
     ap.add_argument(
         "--with-unsigned-avb",

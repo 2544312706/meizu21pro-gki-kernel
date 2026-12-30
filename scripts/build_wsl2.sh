@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
 # Meizu 21 Pro (m2481 / Flyme 12.7.0.0A) Local WSL2 Accelerated GKI Build Script
-# Release variants (KPM & stock SmartSwap/Meizu hooks always included; only differ by Droidspaces):
-#   1. Droidspaces-KPM  (SukiSU-Nova + SUSFS + KPM + Droidspaces)
-#   2. KPM              (SukiSU-Nova + SUSFS + KPM, no Droidspaces)
+# Release variants (BakaSU + SUSFS & stock SmartSwap/Meizu hooks always included; only differ by Droidspaces):
+#   1. Droidspaces  (BakaSU + SUSFS + Droidspaces)
+#   2. Standard     (BakaSU + SUSFS, no Droidspaces)
 #
 # Usage:
 #   bash scripts/build_wsl2.sh [options]
-#     --all-variants    Build both Release variants (Droidspaces-KPM & KPM) & generate dist/SHA256SUMS.txt
-#     --no-droidspaces  Build KPM variant without Droidspaces (skip patch 10 & droidspaces.fragment)
-#     --no-repack       Skip 96MB AVB0 boot.img repacking
-#     --clean-out       Wipe out/ before compiling (default keeps out/ for fast incremental builds)
-#     --update-upstream Pull latest SukiSU-Nova & susfs4ksu (default uses cached verified commits)
-#     --version TAG     Optional suffix for output filenames (e.g. --version v1.5)
+#     --all-variants      Build both Release variants (Droidspaces & Standard) & generate dist/SHA256SUMS.txt
+#     --no-droidspaces    Build Standard variant without Droidspaces (skip patch 10 & droidspaces.fragment)
+#     --no-repack         Skip 96MB AVB0 boot.img repacking
+#     --clean-out         Wipe out/ before compiling (default keeps out/ for fast incremental builds)
+#     --update-upstream   Fetch latest tags/commits for BakaSU (checking out BAKASU_REF) & pull susfs4ksu
+#     --bakasu-ref REF    Override BakaSU tag/branch/SHA (default: v1.0.0)
+#     --version TAG       Optional suffix for output filenames (e.g. --version v1.7)
 #
 # Environment overrides:
-#   BUILD_ROOT=$HOME/kgki_build   JOBS=$(nproc)   LOCALVERSION=-android14-11-maybe-dirty
+#   BUILD_ROOT=$HOME/kgki_build   JOBS=$(nproc)   LOCALVERSION=-android14-11-maybe-dirty   BAKASU_REF=v1.0.0
 
 set -euo pipefail
 
@@ -24,13 +25,16 @@ REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_ROOT="${BUILD_ROOT:-$HOME/kgki_build}"
 KERNEL_DIR="${KERNEL_DIR:-$BUILD_ROOT/kernel}"
 CLANG_DIR="${CLANG_DIR:-$BUILD_ROOT/clang}"
-SUKISU_DIR="${SUKISU_DIR:-$BUILD_ROOT/SukiSU-Nova}"
+BAKASU_DIR="${BAKASU_DIR:-$BUILD_ROOT/BakaSU}"
+BAKASU_REPO="${BAKASU_REPO:-https://github.com/Baka-SU/BakaSU.git}"
+BAKASU_REF="${BAKASU_REF:-v1.0.0}"
 SUSFS_DIR="${SUSFS_DIR:-$BUILD_ROOT/susfs4ksu}"
-KPM_DIR="${KPM_DIR:-$BUILD_ROOT/kpm_nova}"
-KPM_PATCH_SHA="${KPM_PATCH_SHA:-4ee085a39e3c95e44c9cac7af040e83bf926e6fa}"
+SUSFS_REF="${SUSFS_REF:-795ea7abd1049927665d36935b546a13a9d04a4f}"
 CLANG_EXPECTED_LLVM_SHA="${CLANG_EXPECTED_LLVM_SHA:-d9f89f4d16663d5012e5c09495f3b30ece3d2362}"
 DIST_DIR="${DIST_DIR:-$REPO_DIR/dist}"
 STOCK_BOOT="${STOCK_BOOT:-$REPO_DIR/output/boot.img}"
+BOOT_TEMPLATE="${BOOT_TEMPLATE:-$REPO_DIR/specs/meizu21pro-12.7.0.0A-boot-v4-template.json}"
+FULL_SYMVERS="${FULL_SYMVERS:-$REPO_DIR/specs/meizu21pro-12.7.0.0A-full-symvers.json}"
 LOCALVERSION="${LOCALVERSION:--android14-11-maybe-dirty}"
 JOBS="${JOBS:-$(nproc)}"
 
@@ -48,13 +52,18 @@ while [ $# -gt 0 ]; do
     --no-repack) ENABLE_REPACK=0 ;;
     --clean-out) CLEAN_OUT=1 ;;
     --update-upstream) UPDATE_UPSTREAM=1 ;;
+    --bakasu-ref)
+      shift
+      BAKASU_REF="${1:-}"
+      [ -n "$BAKASU_REF" ] || { echo "[ERROR] --bakasu-ref requires a ref (e.g. v1.0.0 or main)" >&2; exit 1; }
+      ;;
     --version)
       shift
       VERSION_TAG="${1:-}"
-      [ -n "$VERSION_TAG" ] || { echo "[ERROR] --version requires a tag (e.g. v1.5)" >&2; exit 1; }
+      [ -n "$VERSION_TAG" ] || { echo "[ERROR] --version requires a tag (e.g. v1.7)" >&2; exit 1; }
       ;;
     -h|--help)
-      sed -n '2,18p' "$0"
+      sed -n '2,19p' "$0"
       exit 0
       ;;
     *)
@@ -89,29 +98,50 @@ if [ ! -d "$KERNEL_DIR/.git" ]; then
   fi
 fi
 
-if [ ! -d "$SUKISU_DIR/.git" ]; then
-  log "Cloning SukiSU-Nova (builtin) -> $SUKISU_DIR"
-  git clone --depth=1 -b builtin https://github.com/SukiSU-Nova/SukiSU-Nova.git "$SUKISU_DIR"
+# Full clone (with tags) required because BakaSU kernel/Kbuild runs rev-list --count and describe --tags
+if [ ! -d "$BAKASU_DIR/.git" ]; then
+  log "Cloning BakaSU ($BAKASU_REPO) -> $BAKASU_DIR"
+  git clone "$BAKASU_REPO" "$BAKASU_DIR"
+  if git -C "$BAKASU_DIR" rev-parse --verify "${BAKASU_REF}^{commit}" >/dev/null 2>&1; then
+    git -C "$BAKASU_DIR" checkout --detach "${BAKASU_REF}^{commit}"
+  elif git -C "$BAKASU_DIR" rev-parse --verify "origin/${BAKASU_REF}^{commit}" >/dev/null 2>&1; then
+    git -C "$BAKASU_DIR" checkout --detach "origin/${BAKASU_REF}^{commit}"
+  else
+    git -C "$BAKASU_DIR" fetch origin "$BAKASU_REF"
+    git -C "$BAKASU_DIR" checkout --detach FETCH_HEAD
+  fi
 elif [ "$UPDATE_UPSTREAM" -eq 1 ]; then
-  log "Updating SukiSU-Nova (builtin)"
-  git -C "$SUKISU_DIR" checkout -- kernel/feature/sucompat.c kernel/Kbuild kernel/Makefile 2>/dev/null || true
-  git -C "$SUKISU_DIR" pull --ff-only
+  log "Updating BakaSU -> $BAKASU_REF"
+  git -C "$BAKASU_DIR" checkout -- kernel/ 2>/dev/null || true
+  git -C "$BAKASU_DIR" fetch --tags origin
+  if git -C "$BAKASU_DIR" rev-parse --verify "${BAKASU_REF}^{commit}" >/dev/null 2>&1; then
+    git -C "$BAKASU_DIR" checkout --detach "${BAKASU_REF}^{commit}"
+  else
+    git -C "$BAKASU_DIR" checkout --detach "origin/${BAKASU_REF}^{commit}"
+  fi
+else
+  # Ensure requested BAKASU_REF is checked out if already present locally
+  if git -C "$BAKASU_DIR" rev-parse --verify "${BAKASU_REF}^{commit}" >/dev/null 2>&1; then
+    WANT_SHA="$(git -C "$BAKASU_DIR" rev-parse "${BAKASU_REF}^{commit}")"
+    CUR_SHA="$(git -C "$BAKASU_DIR" rev-parse HEAD)"
+    if [ "$WANT_SHA" != "$CUR_SHA" ]; then
+      log "Switching cached BakaSU to $BAKASU_REF (${WANT_SHA:0:8})"
+      git -C "$BAKASU_DIR" checkout -- kernel/ 2>/dev/null || true
+      git -C "$BAKASU_DIR" checkout --detach "$WANT_SHA"
+    fi
+  fi
 fi
 
 if [ ! -d "$SUSFS_DIR/.git" ]; then
-  log "Cloning susfs4ksu (gki-android14-6.1) -> $SUSFS_DIR"
-  git clone --depth=1 -b gki-android14-6.1 https://gitlab.com/simonpunk/susfs4ksu.git "$SUSFS_DIR"
+  log "Cloning susfs4ksu (gki-android14-6.1 @ ${SUSFS_REF:0:8}) -> $SUSFS_DIR"
+  git init "$SUSFS_DIR"
+  git -C "$SUSFS_DIR" remote add origin https://gitlab.com/simonpunk/susfs4ksu.git
+  git -C "$SUSFS_DIR" fetch --depth=1 origin "$SUSFS_REF"
+  git -C "$SUSFS_DIR" checkout --detach FETCH_HEAD
 elif [ "$UPDATE_UPSTREAM" -eq 1 ]; then
   log "Updating susfs4ksu (gki-android14-6.1)"
-  git -C "$SUSFS_DIR" pull --ff-only
-fi
-
-if [ ! -x "$KPM_DIR/kptools-linux" ] || [ ! -s "$KPM_DIR/kpimg" ]; then
-  log "Downloading pinned SukiSU-Nova KPM ABI v2 tools (${KPM_PATCH_SHA:0:8}) -> $KPM_DIR"
-  mkdir -p "$KPM_DIR"
-  curl -fsSL "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/${KPM_PATCH_SHA}/kpm/kptools-linux" -o "$KPM_DIR/kptools-linux"
-  curl -fsSL "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/${KPM_PATCH_SHA}/kpm/kpimg" -o "$KPM_DIR/kpimg"
-  chmod +x "$KPM_DIR/kptools-linux"
+  git -C "$SUSFS_DIR" fetch --depth=1 origin gki-android14-6.1
+  git -C "$SUSFS_DIR" checkout --detach FETCH_HEAD
 fi
 
 CLANG_VERSION="$("$CLANG_DIR/bin/clang" --version)"
@@ -146,17 +176,17 @@ build_track() {
   local with_ds="$1"   # 1 = Droidspaces track, 0 = base track
   local do_clean="$2"
   local track_label="base"
-  local variant="KPM"
+  local variant="Standard"
   if [ "$with_ds" -eq 1 ]; then
     track_label="Droidspaces"
-    variant="Droidspaces-KPM"
+    variant="Droidspaces"
   fi
   local ver_suffix=""
   if [ -n "$VERSION_TAG" ]; then
     ver_suffix="-${VERSION_TAG}"
   fi
 
-  log "=== Building track: ${track_label} (JOBS=$JOBS, CLEAN_OUT=$do_clean) ==="
+  log "=== Building track: ${track_label} (variant=${variant}, JOBS=$JOBS, CLEAN_OUT=$do_clean) ==="
   cd "$KERNEL_DIR"
   if [ "$do_clean" -eq 1 ]; then
     rm -rf out
@@ -167,65 +197,59 @@ build_track() {
   if [ -d "$KERNEL_DIR/KernelSU" ] && [ ! -L "$KERNEL_DIR/KernelSU" ]; then
     rm -rf "$KERNEL_DIR/KernelSU"
   fi
-  ln -sfn "$SUKISU_DIR" "$KERNEL_DIR/KernelSU"
-  # Idempotently keep built-in Kbuild target as ksu.o (never kernelsu.o) without touching mtime if already ksu.o
-  python3 - "$SUKISU_DIR" <<'PYEOF'
+  ln -sfn "$BAKASU_DIR" "$KERNEL_DIR/KernelSU"
+
+  # Idempotently rename built-in Kbuild target kernelsu.o -> ksu.o across Kbuild/Makefile/*.mk
+  # (including tools/code_generation/{syscall_no,preinit_runner}/*.mk) without touching mtime if already renamed
+  python3 - "$BAKASU_DIR" <<'PYEOF'
 import pathlib, re, sys
-root = pathlib.Path(sys.argv[1])
-candidates = [root / "kernel" / "Kbuild", root / "kernel" / "Makefile"]
-candidates += sorted(
-    p for p in root.rglob("*")
-    if p.is_file() and p.name in ("Kbuild", "Makefile")
+kroot = pathlib.Path(sys.argv[1]) / "kernel"
+files = sorted(
+    p for p in kroot.rglob("*")
+    if p.is_file() and (p.name in ("Kbuild", "Makefile") or p.suffix == ".mk")
 )
-seen = set()
-target_file = None
-text = None
-for cand in candidates:
-    if cand in seen or not cand.is_file():
-        continue
-    seen.add(cand)
-    content = cand.read_text(encoding="utf-8")
-    if "obj-$(CONFIG_KSU)" in content:
-        target_file, text = cand, content
+main_kbuild = None
+for p in [kroot / "Kbuild", kroot / "Makefile", *files]:
+    if p.is_file() and "obj-$(CONFIG_KSU)" in p.read_text(encoding="utf-8", errors="replace"):
+        main_kbuild = p
         break
-if target_file is None or text is None:
-    sys.exit("ERROR: could not locate SukiSU Kbuild/Makefile defining obj-$(CONFIG_KSU)")
-if re.search(r"^obj-\$\(CONFIG_KSU\)\s*[:+]=\s*ksu\.o\b", text, re.MULTILINE):
-    print(f"  {target_file.name}: built-in target already ksu.o")
-    sys.exit(0)
+if main_kbuild is None:
+    sys.exit("ERROR: could not locate BakaSU Kbuild/Makefile defining obj-$(CONFIG_KSU)")
 replacements = (
     ("obj-$(CONFIG_KSU) := kernelsu.o", "obj-$(CONFIG_KSU) := ksu.o"),
     ("obj-$(CONFIG_KSU) += kernelsu.o", "obj-$(CONFIG_KSU) += ksu.o"),
+    ("kernelsu-objs", "ksu-objs"),
     ("kernelsu-y :=", "ksu-y :="),
     ("kernelsu-y +=", "ksu-y +="),
 )
-if not any(old in text for old, _ in replacements):
-    sys.exit(f"ERROR: unexpected obj-$(CONFIG_KSU) target layout in {target_file}")
-updated = text
-for old, new in replacements:
-    updated = updated.replace(old, new)
-if not re.search(r"^obj-\$\(CONFIG_KSU\)\s*[:+]=\s*ksu\.o\b", updated, re.MULTILINE) or "kernelsu.o" in updated:
-    sys.exit(f"ERROR: ksu.o rename verification failed in {target_file}")
-target_file.write_text(updated, encoding="utf-8", newline="\n")
-print(f"  {target_file}: renamed kernelsu.o -> ksu.o (/sys/module/kernelsu suppressed)")
+modified = []
+for p in files:
+    text = p.read_text(encoding="utf-8")
+    updated = text
+    for old, new in replacements:
+        updated = updated.replace(old, new)
+    if updated != text:
+        p.write_text(updated, encoding="utf-8", newline="\n")
+        modified.append(str(p.relative_to(kroot)))
+main_text = main_kbuild.read_text(encoding="utf-8")
+if not re.search(r"^obj-\$\(CONFIG_KSU\)\s*[:+]=\s*ksu\.o\b", main_text, re.MULTILINE):
+    sys.exit(f"ERROR: ksu.o target missing after rename in {main_kbuild}")
+leftover = [
+    str(p.relative_to(kroot)) for p in files
+    if any(tok in p.read_text(encoding="utf-8") for tok in ("kernelsu.o", "kernelsu-objs", "kernelsu-y"))
+]
+if leftover:
+    sys.exit(f"ERROR: leftover kernelsu target references in {leftover}")
+if modified:
+    print(f"  renamed kernelsu.o -> ksu.o across {len(modified)} file(s): {', '.join(modified)}")
+else:
+    print(f"  {main_kbuild.name}: built-in target already ksu.o")
 PYEOF
+
   ln -sfn ../KernelSU/kernel drivers/kernelsu
   grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
   grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
     sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-  # Silence 235+ per-exec boot pr_info spam from sucompat.c without touching mtime if already patched
-  python3 - "$SUKISU_DIR/kernel/feature/sucompat.c" <<'PYEOF'
-import sys
-from pathlib import Path
-p = Path(sys.argv[1])
-if p.is_file():
-    s = p.read_text(encoding="utf-8")
-    old = 'pr_info("susfs: mark no sucompat checks for pid:'
-    new = 'pr_debug("susfs: mark no sucompat checks for pid:'
-    if old in s:
-        p.write_text(s.replace(old, new, 1), encoding="utf-8", newline="\n")
-        print("  silenced sucompat.c boot pr_info spam")
-PYEOF
 
   if command -v rsync >/dev/null 2>&1; then
     rsync -rc "$SUSFS_DIR/kernel_patches/fs/" fs/
@@ -265,14 +289,14 @@ PYEOF
   rm -f android/abi_gki_protected_exports_*
   touch .scmversion
 
-  log "Configuring kernel & running verify_kconfig.py (${track_label})"
+  log "Configuring kernel & running Gate 1 verify_kconfig.py (${track_label})"
   mkdir -p out
   if [ -f out/.config ]; then
     cp out/.config out/.config.prev
   fi
   make "${MAKE_ARGS[@]}" gki_defconfig
   ./scripts/kconfig/merge_config.sh -m -O out out/.config \
-    "$REPO_DIR/configs/meizu21pro-smartswap-sukisu.fragment"
+    "$REPO_DIR/configs/meizu21pro-smartswap-bakasu.fragment"
   if [ "$with_ds" -eq 1 ]; then
     ./scripts/kconfig/merge_config.sh -m -O out out/.config \
       "$REPO_DIR/configs/droidspaces.fragment"
@@ -303,7 +327,7 @@ PYEOF
     ccache --show-stats
   fi
 
-  log "Running 30-item kCFI gate & __kcrctab alignment check (${track_label})"
+  log "Running Gate 2: 30-item kCFI gate & __kcrctab alignment check (${track_label})"
   python3 "$REPO_DIR/scripts/align_crc_and_verify_kcfi.py" \
     --image "$KERNEL_DIR/out/arch/arm64/boot/Image" \
     --vmlinux "$KERNEL_DIR/out/vmlinux" \
@@ -313,13 +337,14 @@ PYEOF
     --patch-crc
   cp "$KERNEL_DIR/out/Module.symvers.patched" "$KERNEL_DIR/out/Module.symvers"
 
-  log "Running audit_abi.py (--require-smartswap)"
+  log "Running Gates 3-4: audit_abi.py (--require-smartswap + full-symvers 3,281 symbols)"
   python3 "$REPO_DIR/scripts/audit_abi.py" \
     --verify-symvers "$KERNEL_DIR/out/Module.symvers" \
-    --require-smartswap
+    --require-smartswap \
+    --full-symvers "$FULL_SYMVERS"
 
   if [ -f "$REPO_DIR/output/vendor_boot.img" ] && [ -f "$REPO_DIR/output/vendor_dlkm.img" ] && [ -f "$REPO_DIR/output/system_dlkm.img" ]; then
-    log "Running full 696-module zero-drift verification (${track_label})"
+    log "Cross-checking against local output/*.img device partitions (${track_label})"
     python3 - "$REPO_DIR" "$KERNEL_DIR/out/Module.symvers" <<'PYEOF'
 import sys
 from pathlib import Path
@@ -365,6 +390,7 @@ PYEOF
   fi
 
   local img_out="$DIST_DIR/Image-${variant}${ver_suffix}"
+  cp "$KERNEL_DIR/out/arch/arm64/boot/Image" "$img_out"
   cp "$KERNEL_DIR/out/Module.symvers" "$DIST_DIR/Module.symvers-${track_label}${ver_suffix}"
   cp "$KERNEL_DIR/out/.config" "$DIST_DIR/kernel.config-${track_label}${ver_suffix}"
   GENERATED_ARTIFACTS+=(
@@ -373,36 +399,33 @@ PYEOF
     "kernel.config-${track_label}${ver_suffix}"
   )
 
-  log "Injecting SukiSU-Nova KPM ABI v2 -> $(basename "$img_out")"
-  local skey
-  skey="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
-  "$KPM_DIR/kptools-linux" -p \
-    -i "$KERNEL_DIR/out/arch/arm64/boot/Image" \
-    -k "$KPM_DIR/kpimg" \
-    -o "$img_out" \
-    -s "$skey"
-  test -s "$img_out"
-  "$KPM_DIR/kptools-linux" -l -i "$img_out"
-  python3 - "$img_out" <<'PYEOF'
-import sys
-from pathlib import Path
-image = Path(sys.argv[1]).read_bytes()
-marker = b"mark no sucompat checks"
-offset = image.find(marker)
-if offset != -1:
-    sys.exit(f"ERROR: sucompat boot spam marker still present at byte {offset}")
-print("sucompat_boot_spam_check: PASS (marker absent)")
-PYEOF
-
-  if [ "$ENABLE_REPACK" -eq 1 ] && [ -f "$STOCK_BOOT" ]; then
-    log "Repacking 96MB AVB0 boot image (${variant})"
-    local boot_out="$DIST_DIR/boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-${variant}${ver_suffix}.img"
-    python3 "$REPO_DIR/scripts/repack_boot_v4.py" \
-      --stock-boot "$STOCK_BOOT" \
-      --kernel "$img_out" \
-      --out "$boot_out" \
-      --with-unsigned-avb
-    GENERATED_ARTIFACTS+=("$(basename "$boot_out")")
+  if [ "$ENABLE_REPACK" -eq 1 ]; then
+    local boot_out="$DIST_DIR/boot-meizu21Pro-12.7.0.0A-6.1.25-BakaSU-SUSFS-${variant}${ver_suffix}.img"
+    if [ -f "$STOCK_BOOT" ]; then
+      log "Repacking 96MB AVB0 boot image from stock boot.img (${variant})"
+      python3 "$REPO_DIR/scripts/repack_boot_v4.py" \
+        --stock-boot "$STOCK_BOOT" \
+        --kernel "$img_out" \
+        --out "$boot_out" \
+        --with-unsigned-avb
+    elif [ -f "$BOOT_TEMPLATE" ]; then
+      log "Repacking 96MB AVB0 boot image from boot-v4 template (${variant})"
+      python3 "$REPO_DIR/scripts/repack_boot_v4.py" \
+        --boot-template "$BOOT_TEMPLATE" \
+        --kernel "$img_out" \
+        --out "$boot_out" \
+        --with-unsigned-avb
+    else
+      echo "[WARN] Neither $STOCK_BOOT nor $BOOT_TEMPLATE found; skipping boot repack" >&2
+      boot_out=""
+    fi
+    if [ -n "$boot_out" ] && [ -f "$BOOT_TEMPLATE" ]; then
+      log "Running Gate 5: AVB0 boot verification (${variant})"
+      python3 "$REPO_DIR/scripts/repack_boot_v4.py" \
+        --verify-boot "$boot_out" \
+        --boot-template "$BOOT_TEMPLATE"
+      GENERATED_ARTIFACTS+=("$(basename "$boot_out")")
+    fi
   fi
 }
 
@@ -413,12 +436,15 @@ else
   build_track "$ENABLE_DROIDSPACES" "$CLEAN_OUT"
 fi
 
-SUKISU_UAPI="$(python3 - "$SUKISU_DIR" <<'PYUAPI'
+BAKASU_UAPI="$(python3 - "$BAKASU_DIR" <<'PYUAPI'
 import pathlib, re, sys
+const_pat = re.compile(
+    r"(?:^|\n)\s*(?:static\s+)?const\s+[A-Za-z_][A-Za-z0-9_\s]*?\bKERNEL_SU_UAPI_VERSION\s*=\s*(0[xX][0-9a-fA-F]+|\d+)\s*;"
+)
 define_pat = re.compile(r"#\s*define\s+KERNEL_SU_UAPI_VERSION\s*=?\s*(0[xX][0-9a-fA-F]+|\d+)\b")
 declare_pat = re.compile(r"DECLARE\(\s*[^,]+,\s*KERNEL_SU_UAPI_VERSION\s*,\s*(0[xX][0-9a-fA-F]+|\d+)\s*\)")
 root = pathlib.Path(sys.argv[1])
-cands = [root / "kernel" / "include" / "uapi" / "supercall.h", root / "uapi" / "supercall.h"]
+cands = [root / "uapi" / "supercall.h", root / "kernel" / "include" / "uapi" / "supercall.h"]
 cands += sorted(root.rglob("supercall.h"), key=lambda p: ("uapi" not in str(p).lower(), len(p.parts)))
 seen = set()
 for p in cands:
@@ -426,7 +452,7 @@ for p in cands:
         continue
     seen.add(p)
     text = p.read_text(errors="replace")
-    m = define_pat.search(text) or declare_pat.search(text)
+    m = const_pat.search(text) or define_pat.search(text) or declare_pat.search(text)
     if m:
         v = m.group(1)
         print(int(v, 16) if v.lower().startswith("0x") else int(v))
@@ -440,12 +466,10 @@ log "Writing BUILD_INFO.txt"
 {
   echo "repository_sha=$(git -C "$REPO_DIR" rev-parse HEAD)"
   echo "kernel_sha=$(git -C "$KERNEL_DIR" rev-parse HEAD)"
-  echo "sukisu_sha=$(git -C "$SUKISU_DIR" rev-parse HEAD)"
-  echo "sukisu_uapi=$SUKISU_UAPI"
+  echo "bakasu_sha=$(git -C "$BAKASU_DIR" rev-parse HEAD)"
+  echo "bakasu_uapi=$BAKASU_UAPI"
   echo "susfs_sha=$(git -C "$SUSFS_DIR" rev-parse HEAD)"
   echo "clang_version=$(printf '%s\n' "$CLANG_VERSION" | sed -n '1p')"
-  echo "kptools_sha256=$(sha256sum "$KPM_DIR/kptools-linux" | awk '{print $1}')"
-  echo "kpimg_sha256=$(sha256sum "$KPM_DIR/kpimg" | awk '{print $1}')"
 } > "$DIST_DIR/BUILD_INFO.txt"
 GENERATED_ARTIFACTS+=("BUILD_INFO.txt")
 

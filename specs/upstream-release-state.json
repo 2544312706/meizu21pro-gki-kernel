@@ -1,10 +1,10 @@
 {
-  "schema": "meizu21pro-upstream-release-state/v1",
-  "release_version": "v1.6",
-  "sukisu_tag": "v3.0.0",
-  "sukisu_repo": "https://github.com/SukiSU-Nova/SukiSU-Nova.git",
-  "sukisu_branch": "builtin",
-  "sukisu_sha": "4bec532dd447e2852aa8932afa768255350c103a",
-  "sukisu_uapi": 6,
+  "schema": "meizu21pro-upstream-release-state/v2",
+  "release_version": "v2.0",
+  "bakasu_tag": "v1.0.0",
+  "bakasu_repo": "https://github.com/Baka-SU/BakaSU.git",
+  "bakasu_ref": "v1.0.0",
+  "bakasu_sha": "5a0e8dd6cbfe62690d8060a3c3e98d35fe686eac",
+  "bakasu_uapi": 7,
   "susfs_sha": "795ea7abd1049927665d36935b546a13a9d04a4f"
 }

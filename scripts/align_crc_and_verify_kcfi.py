@@ -6,7 +6,7 @@ Verifies:
 - 1 binder_ioctl -> wait_spam_info indirect-call kCFI check immediate
 
 Pure Python standard-library ELF64 + ARM64 Image tool (zero external binary dependencies).
-Run BEFORE SukiSU patch_linux so section offsets match vmlinux 1:1.
+Run on the compiled Image so section offsets match vmlinux 1:1.
 """
 
 import argparse

@@ -1,4 +1,4 @@
-name: Build Meizu 21 Pro GKI (SukiSU-Nova + SUSFS + KPM + Droidspaces)
+name: Build Meizu 21 Pro GKI (BakaSU + SUSFS + Droidspaces)
 
 on:
   workflow_dispatch:
@@ -16,21 +16,17 @@ on:
         type: boolean
         default: true
       version_tag:
-        description: "Optional version tag suffix for output filenames (e.g. v1.6)"
+        description: "Optional version tag suffix for output filenames (e.g. v1.7)"
         required: false
         default: ""
-      sukisu_repo:
-        description: "SukiSU-Nova git repository URL"
+      bakasu_repo:
+        description: "BakaSU git repository URL"
         required: false
-        default: "https://github.com/SukiSU-Nova/SukiSU-Nova.git"
-      sukisu_branch:
-        description: "SukiSU-Nova branch name"
+        default: "https://github.com/Baka-SU/BakaSU.git"
+      bakasu_ref:
+        description: "BakaSU tag, branch, or commit SHA (default: v1.0.0 stable)"
         required: false
-        default: "builtin"
-      sukisu_ref:
-        description: "Optional exact SukiSU-Nova commit SHA to pin"
-        required: false
-        default: ""
+        default: "v1.0.0"
       susfs_ref:
         description: "susfs4ksu commit SHA or branch (defaults to the revision calibrated with patches/00,05,14)"
         required: false
@@ -51,18 +47,14 @@ on:
       version_tag:
         required: true
         type: string
-      sukisu_repo:
+      bakasu_repo:
         required: false
         type: string
-        default: "https://github.com/SukiSU-Nova/SukiSU-Nova.git"
-      sukisu_branch:
+        default: "https://github.com/Baka-SU/BakaSU.git"
+      bakasu_ref:
         required: false
         type: string
-        default: "builtin"
-      sukisu_ref:
-        required: false
-        type: string
-        default: ""
+        default: "v1.0.0"
       susfs_ref:
         required: false
         type: string
@@ -73,7 +65,7 @@ on:
         default: ""
     outputs:
       variant:
-        description: "Built variant label (Droidspaces-KPM or KPM)"
+        description: "Built variant label (Droidspaces or Standard)"
         value: ${{ jobs.build.outputs.variant }}
       track_label:
         description: "Track label (Droidspaces or base)"
@@ -85,10 +77,10 @@ on:
         description: "SHA-256 of repacked 96MB AVB0 boot image"
         value: ${{ jobs.build.outputs.boot_sha256 }}
       image_filename:
-        description: "KPM-patched raw Image filename"
+        description: "Compiled ARM64 raw Image filename"
         value: ${{ jobs.build.outputs.image_filename }}
       image_sha256:
-        description: "SHA-256 of KPM-patched raw Image"
+        description: "SHA-256 of compiled ARM64 raw Image"
         value: ${{ jobs.build.outputs.image_sha256 }}
       ak3_filename:
         description: "AnyKernel3 zip filename"
@@ -102,12 +94,12 @@ on:
       kcrctab_count:
         description: "CRC table matched count"
         value: ${{ jobs.build.outputs.kcrctab_count }}
-      sukisu_sha:
-        description: "Actual compiled SukiSU-Nova commit SHA"
-        value: ${{ jobs.build.outputs.sukisu_sha }}
-      sukisu_uapi:
+      bakasu_sha:
+        description: "Actual compiled BakaSU commit SHA"
+        value: ${{ jobs.build.outputs.bakasu_sha }}
+      bakasu_uapi:
         description: "Actual compiled KERNEL_SU_UAPI_VERSION"
-        value: ${{ jobs.build.outputs.sukisu_uapi }}
+        value: ${{ jobs.build.outputs.bakasu_uapi }}
       susfs_sha:
         description: "Actual compiled susfs4ksu commit SHA"
         value: ${{ jobs.build.outputs.susfs_sha }}
@@ -134,8 +126,8 @@ jobs:
       config_filename: ${{ steps.package.outputs.config_filename }}
       kconfig_count: ${{ steps.kconfig.outputs.kconfig_count }}
       kcrctab_count: ${{ steps.gates.outputs.kcrctab_count }}
-      sukisu_sha: ${{ steps.integrate.outputs.sukisu_sha }}
-      sukisu_uapi: ${{ steps.integrate.outputs.sukisu_uapi }}
+      bakasu_sha: ${{ steps.integrate.outputs.bakasu_sha }}
+      bakasu_uapi: ${{ steps.integrate.outputs.bakasu_uapi }}
       susfs_sha: ${{ steps.integrate.outputs.susfs_sha }}
       kernel_sha: ${{ steps.kernel.outputs.kernel_sha }}
       build_info_filename: ${{ steps.package.outputs.build_info_filename }}
@@ -150,10 +142,10 @@ jobs:
         id: meta
         run: |
           if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
-            VARIANT="Droidspaces-KPM"
+            VARIANT="Droidspaces"
             TRACK="Droidspaces"
           else
-            VARIANT="KPM"
+            VARIANT="Standard"
             TRACK="base"
           fi
           VER_SUFFIX=""
@@ -162,7 +154,7 @@ jobs:
           fi
           ART_NAME="${{ inputs.artifact_name }}"
           if [ -z "$ART_NAME" ]; then
-            ART_NAME="meizu21pro-12.7.0.0A-sukisu-susfs-${VARIANT}${VER_SUFFIX}"
+            ART_NAME="meizu21pro-12.7.0.0A-bakasu-susfs-${VARIANT}${VER_SUFFIX}"
           fi
           {
             echo "variant=$VARIANT"
@@ -212,33 +204,36 @@ jobs:
           echo "AOSP kernel/common HEAD=$KERNEL_SHA"
           echo "kernel_sha=$KERNEL_SHA" >> "$GITHUB_OUTPUT"
 
-      - name: Integrate SukiSU-Nova (builtin) & SUSFS (gki-android14-6.1)
+      - name: Integrate BakaSU (builtin) & SUSFS (gki-android14-6.1)
         id: integrate
         working-directory: ${{ github.workspace }}/kernel
         env:
           KERNEL_REF: ${{ inputs.kernel_branch }}
-          SUKISU_REPO: ${{ inputs.sukisu_repo }}
-          SUKISU_BRANCH: ${{ inputs.sukisu_branch }}
-          SUKISU_REF: ${{ inputs.sukisu_ref }}
+          BAKASU_REPO: ${{ inputs.bakasu_repo }}
+          BAKASU_REF: ${{ inputs.bakasu_ref }}
           SUSFS_REF: ${{ inputs.susfs_ref }}
         run: |
           set -euo pipefail
-          # 1. SukiSU-Nova builtin (native SUSFS inline hook + KPM support)
-          if [ -n "$SUKISU_REF" ]; then
-            git init KernelSU
-            git -C KernelSU remote add origin "$SUKISU_REPO"
-            git -C KernelSU fetch --depth=1 origin "$SUKISU_REF"
-            git -C KernelSU checkout --detach FETCH_HEAD
+          # 1. BakaSU (full clone with tags; Kbuild runs rev-list --count and describe --tags and rejects shallow repos)
+          git clone "$BAKASU_REPO" KernelSU
+          if git -C KernelSU rev-parse --verify "${BAKASU_REF}^{commit}" >/dev/null 2>&1; then
+            git -C KernelSU checkout --detach "${BAKASU_REF}^{commit}"
+          elif git -C KernelSU rev-parse --verify "origin/${BAKASU_REF}^{commit}" >/dev/null 2>&1; then
+            git -C KernelSU checkout --detach "origin/${BAKASU_REF}^{commit}"
           else
-            git clone --depth=1 -b "$SUKISU_BRANCH" "$SUKISU_REPO" KernelSU
+            git -C KernelSU fetch origin "$BAKASU_REF"
+            git -C KernelSU checkout --detach FETCH_HEAD
           fi
-          SUKISU_SHA="$(git -C KernelSU rev-parse HEAD)"
-          SUKISU_UAPI="$(python3 - <<'PYUAPI'
+          BAKASU_SHA="$(git -C KernelSU rev-parse HEAD)"
+          BAKASU_UAPI="$(python3 - <<'PYUAPI'
           import pathlib, re, sys
+          const_pat = re.compile(
+              r"(?:^|\n)\s*(?:static\s+)?const\s+[A-Za-z_][A-Za-z0-9_\s]*?\bKERNEL_SU_UAPI_VERSION\s*=\s*(0[xX][0-9a-fA-F]+|\d+)\s*;"
+          )
           define_pat = re.compile(r"#\s*define\s+KERNEL_SU_UAPI_VERSION\s*=?\s*(0[xX][0-9a-fA-F]+|\d+)\b")
           declare_pat = re.compile(r"DECLARE\(\s*[^,]+,\s*KERNEL_SU_UAPI_VERSION\s*,\s*(0[xX][0-9a-fA-F]+|\d+)\s*\)")
           root = pathlib.Path("KernelSU")
-          cands = [root / "kernel" / "include" / "uapi" / "supercall.h", root / "uapi" / "supercall.h"]
+          cands = [root / "uapi" / "supercall.h", root / "kernel" / "include" / "uapi" / "supercall.h"]
           cands += sorted(root.rglob("supercall.h"), key=lambda p: ("uapi" not in str(p).lower(), len(p.parts)))
           seen = set()
           for p in cands:
@@ -246,7 +241,7 @@ jobs:
                   continue
               seen.add(p)
               text = p.read_text(errors="replace")
-              m = define_pat.search(text) or declare_pat.search(text)
+              m = const_pat.search(text) or define_pat.search(text) or declare_pat.search(text)
               if m:
                   v = m.group(1)
                   print(f"resolved UAPI header: {p}", file=sys.stderr)
@@ -256,73 +251,63 @@ jobs:
               sys.exit("FATAL: KERNEL_SU_UAPI_VERSION not found in any supercall.h (upstream layout changed?)")
           PYUAPI
           )"
-          [[ "$SUKISU_UAPI" =~ ^[1-9][0-9]*$ ]] || {
-            echo "::error::Invalid SUKISU_UAPI parsed: '$SUKISU_UAPI'"
+          [[ "$BAKASU_UAPI" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::Invalid BAKASU_UAPI parsed: '$BAKASU_UAPI'"
             exit 1
           }
-          echo "SukiSU-Nova HEAD=$SUKISU_SHA (UAPI=$SUKISU_UAPI)"
+          echo "BakaSU HEAD=$BAKASU_SHA (ref=$BAKASU_REF, UAPI=$BAKASU_UAPI)"
 
-          # Idempotently keep built-in Kbuild target as ksu.o instead of kernelsu.o
-          # so /sys/module/kernelsu/parameters is never registered when upstream renames the target.
+          # Idempotently rename built-in Kbuild target kernelsu.o -> ksu.o across Kbuild/Makefile/*.mk
+          # (including tools/code_generation/{syscall_no,preinit_runner}/*.mk) so /sys/module/kernelsu is never exposed.
           python3 - <<'PYREN'
           import pathlib, re, sys
-          root = pathlib.Path("KernelSU")
-          candidates = [root / "kernel" / "Kbuild", root / "kernel" / "Makefile"]
-          candidates += sorted(
-              p for p in root.rglob("*")
-              if p.is_file() and p.name in ("Kbuild", "Makefile")
+          kroot = pathlib.Path("KernelSU") / "kernel"
+          files = sorted(
+              p for p in kroot.rglob("*")
+              if p.is_file() and (p.name in ("Kbuild", "Makefile") or p.suffix == ".mk")
           )
-          seen = set()
-          target_file = None
-          text = None
-          for cand in candidates:
-              if cand in seen or not cand.is_file():
-                  continue
-              seen.add(cand)
-              content = cand.read_text(encoding="utf-8")
-              if "obj-$(CONFIG_KSU)" in content:
-                  target_file, text = cand, content
+          main_kbuild = None
+          for p in [kroot / "Kbuild", kroot / "Makefile", *files]:
+              if p.is_file() and "obj-$(CONFIG_KSU)" in p.read_text(encoding="utf-8", errors="replace"):
+                  main_kbuild = p
                   break
-          if target_file is None or text is None:
-              sys.exit("FATAL: could not locate SukiSU Kbuild/Makefile defining obj-$(CONFIG_KSU)")
-          if re.search(r"^obj-\$\(CONFIG_KSU\)\s*[:+]=\s*ksu\.o\b", text, re.MULTILINE):
-              print(f"{target_file}: target is already ksu.o")
-              sys.exit(0)
+          if main_kbuild is None:
+              sys.exit("FATAL: could not locate BakaSU Kbuild/Makefile defining obj-$(CONFIG_KSU)")
           replacements = (
               ("obj-$(CONFIG_KSU) := kernelsu.o", "obj-$(CONFIG_KSU) := ksu.o"),
               ("obj-$(CONFIG_KSU) += kernelsu.o", "obj-$(CONFIG_KSU) += ksu.o"),
+              ("kernelsu-objs", "ksu-objs"),
               ("kernelsu-y :=", "ksu-y :="),
               ("kernelsu-y +=", "ksu-y +="),
           )
-          if not any(old in text for old, _ in replacements):
-              sys.exit(f"FATAL: unexpected obj-$(CONFIG_KSU) target layout in {target_file}")
-          updated = text
-          for old, new in replacements:
-              updated = updated.replace(old, new)
-          if not re.search(r"^obj-\$\(CONFIG_KSU\)\s*[:+]=\s*ksu\.o\b", updated, re.MULTILINE) or "kernelsu.o" in updated:
-              sys.exit(f"FATAL: ksu.o rename verification failed in {target_file}")
-          target_file.write_text(updated, encoding="utf-8", newline="\n")
-          print(f"{target_file}: renamed kernelsu.o -> ksu.o (/sys/module/kernelsu suppressed)")
+          modified = []
+          for p in files:
+              text = p.read_text(encoding="utf-8")
+              updated = text
+              for old, new in replacements:
+                  updated = updated.replace(old, new)
+              if updated != text:
+                  p.write_text(updated, encoding="utf-8", newline="\n")
+                  modified.append(str(p))
+          main_text = main_kbuild.read_text(encoding="utf-8")
+          if not re.search(r"^obj-\$\(CONFIG_KSU\)\s*[:+]=\s*ksu\.o\b", main_text, re.MULTILINE):
+              sys.exit(f"FATAL: ksu.o target missing after rename in {main_kbuild}")
+          leftover = [
+              str(p) for p in files
+              if any(tok in p.read_text(encoding="utf-8") for tok in ("kernelsu.o", "kernelsu-objs", "kernelsu-y"))
+          ]
+          if leftover:
+              sys.exit(f"FATAL: leftover kernelsu target references in {leftover}")
+          if modified:
+              print(f"renamed kernelsu.o -> ksu.o across {len(modified)} file(s): {', '.join(modified)}")
+          else:
+              print(f"{main_kbuild}: target is already ksu.o")
           PYREN
 
           ln -sfn ../KernelSU/kernel drivers/kernelsu
           grep -q "kernelsu" drivers/Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> drivers/Makefile
           grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || \
             sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
-
-          # Silence high-frequency boot pr_info spam from sucompat.c
-          python3 - KernelSU/kernel/feature/sucompat.c <<'PYEOF'
-          import sys
-          from pathlib import Path
-          p = Path(sys.argv[1])
-          if p.is_file():
-              s = p.read_text(encoding="utf-8")
-              old = 'pr_info("susfs: mark no sucompat checks for pid:'
-              new = 'pr_debug("susfs: mark no sucompat checks for pid:'
-              if old in s:
-                  p.write_text(s.replace(old, new, 1), encoding="utf-8", newline="\n")
-                  print("  silenced sucompat.c boot pr_info spam")
-          PYEOF
 
           # 2. SUSFS for gki-android14-6.1 (pin calibrated commit by default; supports branch/SHA override)
           git init "$GITHUB_WORKSPACE/susfs4ksu"
@@ -344,8 +329,8 @@ jobs:
           fi
 
           {
-            echo "sukisu_sha=$SUKISU_SHA"
-            echo "sukisu_uapi=$SUKISU_UAPI"
+            echo "bakasu_sha=$BAKASU_SHA"
+            echo "bakasu_uapi=$BAKASU_UAPI"
             echo "susfs_sha=$SUSFS_SHA"
           } >> "$GITHUB_OUTPUT"
 
@@ -379,7 +364,7 @@ jobs:
           rm -f android/abi_gki_protected_exports_*
           touch .scmversion
 
-      - name: Configure kernel & enforce Gate 1 (Kconfig 54/39 invariants)
+      - name: Configure kernel & enforce Gate 1 (Kconfig 56/41 invariants)
         id: kconfig
         working-directory: ${{ github.workspace }}/kernel
         run: |
@@ -387,7 +372,7 @@ jobs:
           MAKE_ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-"
           make $MAKE_ARGS gki_defconfig
           ./scripts/kconfig/merge_config.sh -m -O out out/.config \
-            "$GITHUB_WORKSPACE/repo/configs/meizu21pro-smartswap-sukisu.fragment"
+            "$GITHUB_WORKSPACE/repo/configs/meizu21pro-smartswap-bakasu.fragment"
           if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
             ./scripts/kconfig/merge_config.sh -m -O out out/.config \
               "$GITHUB_WORKSPACE/repo/configs/droidspaces.fragment"
@@ -396,30 +381,31 @@ jobs:
           ./scripts/config --file out/.config --disable CONFIG_LOCALVERSION_AUTO
           make $MAKE_ARGS olddefconfig
           if [ "${{ inputs.enable_droidspaces }}" = "true" ]; then
-            python3 "$GITHUB_WORKSPACE/repo/scripts/verify_kconfig.py" --with-droidspaces out/.config
-            echo "kconfig_count=54/54" >> "$GITHUB_OUTPUT"
+            KCFG_OUT="$(python3 "$GITHUB_WORKSPACE/repo/scripts/verify_kconfig.py" --with-droidspaces out/.config)"
           else
-            python3 "$GITHUB_WORKSPACE/repo/scripts/verify_kconfig.py" out/.config
-            echo "kconfig_count=39/39" >> "$GITHUB_OUTPUT"
+            KCFG_OUT="$(python3 "$GITHUB_WORKSPACE/repo/scripts/verify_kconfig.py" out/.config)"
           fi
+          printf '%s\n' "$KCFG_OUT"
+          KCFG_CNT="$(grep -oE '[0-9]+/[0-9]+' <<< "$KCFG_OUT" | head -n1)"
+          echo "kconfig_count=${KCFG_CNT:-unknown}" >> "$GITHUB_OUTPUT"
 
-      - name: Fetch pinned KPM and AnyKernel3 assets
+      - name: Fetch pinned AnyKernel3 template
         id: upstream
         env:
-          SUKISU_PATCH_SHA: 4ee085a39e3c95e44c9cac7af040e83bf926e6fa
+          ANYKERNEL3_SHA: 41f04bdb4ee30a44e429c2c1131d5e8bb32b15f1
         run: |
           set -euo pipefail
-          git init "$GITHUB_WORKSPACE/SukiSU_patch"
-          git -C "$GITHUB_WORKSPACE/SukiSU_patch" remote add origin \
-            https://github.com/SukiSU-Nova/SukiSU_patch.git
-          git -C "$GITHUB_WORKSPACE/SukiSU_patch" fetch --depth=1 origin "$SUKISU_PATCH_SHA"
-          git -C "$GITHUB_WORKSPACE/SukiSU_patch" checkout --detach FETCH_HEAD
-          ACTUAL_SHA="$(git -C "$GITHUB_WORKSPACE/SukiSU_patch" rev-parse HEAD)"
-          [[ "$ACTUAL_SHA" == "$SUKISU_PATCH_SHA" ]] || {
-            echo "::error::SukiSU_patch revision mismatch: expected $SUKISU_PATCH_SHA, got $ACTUAL_SHA"
+          git init "$GITHUB_WORKSPACE/AnyKernel3"
+          git -C "$GITHUB_WORKSPACE/AnyKernel3" remote add origin \
+            https://github.com/osm0sis/AnyKernel3.git
+          git -C "$GITHUB_WORKSPACE/AnyKernel3" fetch --depth=1 origin "$ANYKERNEL3_SHA"
+          git -C "$GITHUB_WORKSPACE/AnyKernel3" checkout --detach FETCH_HEAD
+          ACTUAL_SHA="$(git -C "$GITHUB_WORKSPACE/AnyKernel3" rev-parse HEAD)"
+          [[ "$ACTUAL_SHA" == "$ANYKERNEL3_SHA" ]] || {
+            echo "::error::AnyKernel3 revision mismatch: expected $ANYKERNEL3_SHA, got $ACTUAL_SHA"
             exit 1
           }
-          echo "patch_sha=$ACTUAL_SHA" >> "$GITHUB_OUTPUT"
+          echo "ak3_sha=$ACTUAL_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Restore ccache
         uses: actions/cache@v6.1.0
@@ -469,32 +455,6 @@ jobs:
             --require-smartswap \
             --full-symvers specs/meizu21pro-12.7.0.0A-full-symvers.json
 
-      - name: Inject SukiSU-Nova KPM ABI v2 & verify sucompat silencing
-        working-directory: ${{ github.workspace }}/kernel/out/arch/arm64/boot
-        run: |
-          set -euo pipefail
-          cp Image Image.unpatched
-          cp "$GITHUB_WORKSPACE/SukiSU_patch/kpm/kptools-linux" ./kptools-linux
-          cp "$GITHUB_WORKSPACE/SukiSU_patch/kpm/kpimg" ./kpimg
-          chmod +x kptools-linux
-          SKEY="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
-          ./kptools-linux -p -i Image -k kpimg -o oImage -s "$SKEY"
-          test -s oImage
-          ./kptools-linux -l -i oImage
-          mv oImage Image
-          rm -f kptools-linux kpimg
-
-          # Enforce sucompat boot pr_info silencing as a hard gate
-          python3 - <<'PYEOF'
-          import sys
-          data = open("Image", "rb").read()
-          idx = data.find(b"mark no sucompat checks")
-          if idx != -1:
-              print(f"::error::sucompat boot spam marker still present at byte {idx}")
-              sys.exit(1)
-          print("sucompat_boot_spam_check: PASS (marker absent)")
-          PYEOF
-
       - name: Repack 96MB AVB0 boot.img (Gate 5 verified), AnyKernel3 & artifacts
         id: package
         working-directory: ${{ github.workspace }}/repo
@@ -508,10 +468,10 @@ jobs:
           mkdir -p "$DIST"
 
           IMG_NAME="Image-${VARIANT}${VER_SUFFIX}"
-          BOOT_NAME="boot-meizu21Pro-12.7.0.0A-6.1.25-SukiSU-Nova-SUSFS-${VARIANT}${VER_SUFFIX}.img"
+          BOOT_NAME="boot-meizu21Pro-12.7.0.0A-6.1.25-BakaSU-SUSFS-${VARIANT}${VER_SUFFIX}.img"
           CFG_NAME="kernel.config-${TRACK}${VER_SUFFIX}"
           SYMVERS_NAME="Module.symvers-${TRACK}${VER_SUFFIX}"
-          AK3_NAME="AnyKernel3-meizu21Pro-12.7.0.0A-SukiSU-SUSFS-${VARIANT}${VER_SUFFIX}.zip"
+          AK3_NAME="AnyKernel3-meizu21Pro-12.7.0.0A-BakaSU-SUSFS-${VARIANT}${VER_SUFFIX}.zip"
 
           cp "$GITHUB_WORKSPACE/kernel/out/arch/arm64/boot/Image" "$DIST/$IMG_NAME"
           cp "$GITHUB_WORKSPACE/kernel/out/Module.symvers" "$DIST/$SYMVERS_NAME"
@@ -529,20 +489,64 @@ jobs:
             --verify-boot "$DIST/$BOOT_NAME" \
             --boot-template specs/meizu21pro-12.7.0.0A-boot-v4-template.json
 
-          # Package AnyKernel3 zip from the same pinned SukiSU_patch checkout as KPM tools
-          cp -r "$GITHUB_WORKSPACE/SukiSU_patch/AnyKernel3" "$GITHUB_WORKSPACE/ak3"
+          # Package AnyKernel3 zip configured for Android 14 GKI 6.1 (init_boot split_boot/flash_boot)
+          cp -r "$GITHUB_WORKSPACE/AnyKernel3" "$GITHUB_WORKSPACE/ak3"
+          rm -rf "$GITHUB_WORKSPACE/ak3/.git" "$GITHUB_WORKSPACE/ak3/modules" "$GITHUB_WORKSPACE/ak3/patch" "$GITHUB_WORKSPACE/ak3/ramdisk"
           cp "$DIST/$IMG_NAME" "$GITHUB_WORKSPACE/ak3/Image"
-          sed -i "s/kernel.string=.*/kernel.string=Meizu21Pro-12.7.0.0A SukiSU-Nova+SUSFS-${VARIANT}${VER_SUFFIX}/" "$GITHUB_WORKSPACE/ak3/anykernel.sh"
+          cat > "$GITHUB_WORKSPACE/ak3/anykernel.sh" <<AK3EOF
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers (configured for Meizu 21 Pro GKI 6.1)
+
+          properties() { '
+          kernel.string=Meizu21Pro-12.7.0.0A BakaSU+SUSFS-${VARIANT}${VER_SUFFIX}
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=
+          device.name2=
+          device.name3=
+          device.name4=
+          device.name5=
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          block=boot
+          is_slot_device=auto
+          ramdisk_compression=auto
+          patch_vbmeta_flag=auto
+          no_magisk_check=1
+
+          . tools/ak3-core.sh
+
+          kernel_version=\$(cat /proc/version | awk -F '-' '{print \$1}' | awk '{print \$3}')
+          case \$kernel_version in
+              6.1*) ksu_supported=true ;;
+              *) ksu_supported=false ;;
+          esac
+          \$ksu_supported || abort "  -> Expected GKI 6.1 kernel (got \$kernel_version), abort."
+
+          if [ -L "/dev/block/bootdevice/by-name/init_boot_a" -o -L "/dev/block/by-name/init_boot_a" ]; then
+              split_boot
+              flash_boot
+          else
+              dump_boot
+              write_boot
+          fi
+          AK3EOF
           (cd "$GITHUB_WORKSPACE/ak3" && zip -r9 "$DIST/$AK3_NAME" . -x "*.git*")
 
           BUILD_INFO_NAME="BUILD_INFO-${TRACK}${VER_SUFFIX}.txt"
           {
             echo "repository_sha=$(git -C "$GITHUB_WORKSPACE/repo" rev-parse HEAD)"
             echo "kernel_sha=${{ steps.kernel.outputs.kernel_sha }}"
-            echo "sukisu_sha=${{ steps.integrate.outputs.sukisu_sha }}"
-            echo "sukisu_uapi=${{ steps.integrate.outputs.sukisu_uapi }}"
+            echo "bakasu_sha=${{ steps.integrate.outputs.bakasu_sha }}"
+            echo "bakasu_uapi=${{ steps.integrate.outputs.bakasu_uapi }}"
             echo "susfs_sha=${{ steps.integrate.outputs.susfs_sha }}"
-            echo "kpm_anykernel_sha=${{ steps.upstream.outputs.patch_sha }}"
+            echo "anykernel3_sha=${{ steps.upstream.outputs.ak3_sha }}"
             echo "clang_llvm_sha=d9f89f4d16663d5012e5c09495f3b30ece3d2362"
           } > "$DIST/$BUILD_INFO_NAME"
 

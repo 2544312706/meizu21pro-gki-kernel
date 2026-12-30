@@ -5,10 +5,12 @@ import sys
 from pathlib import Path
 
 REQUIRED = {
-    # SukiSU + SUSFS + KPM
+    # BakaSU + SUSFS (SUSFS inline hook choice; KALLSYMS_ALL avoids static_export_check edits)
     "CONFIG_KSU": "y",
-    "CONFIG_KPM": "y",
+    "CONFIG_KSU_MULTI_MANAGER_SUPPORT": "y",
     "CONFIG_KSU_SUSFS": "y",
+    "CONFIG_KSU_TRACEPOINT_HOOK": "n",
+    "CONFIG_KSU_MANUAL_HOOK": "n",
     "CONFIG_KALLSYMS": "y",
     "CONFIG_KALLSYMS_ALL": "y",
     # Core KMI / ABI & stock layout alignment

@@ -1,11 +1,13 @@
 # Meizu 21 Pro (meizu21Pro / m2481) - Flyme 12.7.0.0A
-# Base SukiSU-Nova (builtin) + SUSFS + KPM + stock-aligned Kconfig fragment
+# Base BakaSU (builtin) + SUSFS + stock-aligned Kconfig fragment
 # Apply on top of AOSP android14-6.1 arch/arm64/configs/gki_defconfig
 # (Optional: also merge configs/droidspaces.fragment + patches/10-droidspaces-sysvipc-kabi.patch for Droidspaces)
 
-# --- SukiSU-Nova + SUSFS + KPM ---
+# --- BakaSU + SUSFS ---
 CONFIG_KSU=y
-CONFIG_KPM=y
+CONFIG_KSU_MULTI_MANAGER_SUPPORT=y
+# CONFIG_KSU_TRACEPOINT_HOOK is not set
+# CONFIG_KSU_MANUAL_HOOK is not set
 CONFIG_KSU_SUSFS=y
 CONFIG_KSU_SUSFS_SUS_PATH=y
 CONFIG_KSU_SUSFS_SUS_MOUNT=y
@@ -18,7 +20,7 @@ CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 CONFIG_KSU_SUSFS_SUS_MAP=y
 CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y
 
-# --- KMI / ABI & KPM Prerequisites ---
+# --- KMI / ABI & BakaSU Symbol Resolution Prerequisites ---
 CONFIG_MODVERSIONS=y
 CONFIG_CFI_CLANG=y
 CONFIG_KASAN=y
