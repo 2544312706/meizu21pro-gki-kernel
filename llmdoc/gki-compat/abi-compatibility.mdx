@@ -1,5 +1,5 @@
 ---
-description: "魅族 21 Pro（12.7.0.0A，6.1.25）GKI ABI 与运行时契约：LKM/GKI 分界、ABI 根因、SmartSwap、kCFI、Droidspaces ANDROID_KABI_RESERVE 与 CFS_BANDWIDTH 禁忌、SUSFS priority UID 隔离（替 fgetpriority.ko）/SELinux seqno、cpufreq powersave、kcompactd/vibrator、SIGURG/commtracer bpf，以及 full-symvers 与 STOCK_EXTRA_VMSCAN_EXPORTS 门禁盲区。"
+description: "魅族 21 Pro（12.7.0.0A，6.1.25）GKI ABI 与运行时契约：LKM/GKI 分界、ABI 根因、SmartSwap、kCFI、BakaSU/SUSFS Kconfig choice 与 KALLSYMS_ALL、Droidspaces ANDROID_KABI_RESERVE 与 CFS_BANDWIDTH 禁忌、SUSFS priority UID 隔离（替 fgetpriority.ko）/SELinux seqno、cpufreq powersave、kcompactd/vibrator、SIGURG/commtracer bpf，以及 full-symvers 与 STOCK_EXTRA_VMSCAN_EXPORTS 门禁盲区。"
 kind: architecture
 code:
   paths:
@@ -22,7 +22,7 @@ code:
     - patches/12-mm-compaction-and-haptic-swap-opt.patch
     - patches/13-silence-sigurg-and-bpf-audit-spam.patch
     - patches/14-susfs-default-priority-uid-isolation.patch
-    - configs/meizu21pro-smartswap-sukisu.fragment
+    - configs/meizu21pro-smartswap-bakasu.fragment
     - configs/droidspaces.fragment
 relations:
   related:
@@ -58,13 +58,13 @@ relations:
 
 ## Kconfig 不变量与运行期补丁契约
 
-- **布局隔离**：核心不变量为 `CONFIG_LTO_NONE=y` Clang kCFI + `KASAN_HW_TAGS`、禁裁剪导出与移位核心结构体开关；除原厂复刻（`01..04`）与尾槽特例 `10` 外，禁改公共结构体（`include/`）与新增导出。
+- **布局隔离与 BakaSU Kconfig 契约**：核心不变量为 `CONFIG_LTO_NONE=y` Clang kCFI + `KASAN_HW_TAGS`、禁裁剪导出与移位核心结构体开关；除原厂复刻（`01..04`）与尾槽特例 `10` 外，禁改公共结构体（`include/`）与新增导出。BakaSU 侧（`configs/meizu21pro-smartswap-bakasu.fragment`）：`CONFIG_KSU_SUSFS=y` 位于默认选 `KSU_TRACEPOINT_HOOK` 的 Kconfig `choice` 内，必显式禁 `CONFIG_KSU_TRACEPOINT_HOOK`/`CONFIG_KSU_MANUAL_HOOK`；启 `CONFIG_KSU_MULTI_MANAGER_SUPPORT=y`；已移 `CONFIG_KPM` 但**必保留 `CONFIG_KALLSYMS_ALL=y`**（防触发 BakaSU `static_export_check.mk` 改动内核导出）。
 - **SUSFS 快路径（`patches/05`/`09`）**：`05` 在 `readdir` 前置 app UID 短路避 `inode_hash_lock` 争用（`static_key` 默认 NOP 静默可切）；`09` 因 `CONFIG_LTO_NONE=y` 阻跨 TU 内联，依 FUSE/普通 inode 同址与 `i_mapping->flags` 不变量在热路径注 TU 局部 `static inline` 检查。
 - **SUSFS 跨 App 优先级隔离（`patches/14`）**：仅改 `fs/susfs.c`，以零配置默认隔离替代 `fgetpriority.ko`（依 `CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y` 与 `00`）；**绕过 `ksu_susfs set_priority_uid_filter` 且无运行期开关**（停用须构建期移除 `14` 或关 Kconfig）。仅滤 App 目标（`uid % 100000` 为 `10000..19999`），恒放行显式自查 `uid == caller_uid`（避 `ioprio` 误拦）、非 `init_user_ns`（保 Droidspaces）与非 App/非隔离调用方；屏蔽跨用户 App 互探，隔离进程（`90000..99999`）做有界 `real_parent` 回溯仅放行所属 `app_zygote` 宿主（普通 `isolatedProcess` 与超界链均 fail-closed 拒访）。
-- **SELinux `avd.seqno` 委托（`patches/07`）**：KSU 递增 `latest_granting` 不更 `policyload` 致 `avd.seqno` 失配；对 app UID 开 `selinux_hide` 优先委托 `backup_sepolicy`（不可用强置 `1`），关时钳位 `policyload`。`extern` 强耦合 SukiSU-Nova `builtin` 非 `static` 符号，改名/加 `static` 即断链。
+- **SELinux `avd.seqno` 归一化（`patches/07`）**：KSU 递增 `latest_granting` 不更 `status_page->policyload` 致 `avd.seqno` 失配；仅改 `security/selinux/selinuxfs.c`（不依赖任何 KSU 私有 `extern` 符号）：`susfs_sel_write_access` 直接置 `avd.seqno = 1`（与 BakaSU 运行期 `selinux_hide_susfs.c` 形成纵深防御），`sel_write_access` 在未启 `selinux_hide` 时对 app UID（`>= 10000`）将 `avd.seqno` 钳位至 `status->policyload`。
 - **调频、整理与降噪（`patches/11..13`）**：`11` 在 `cpufreq_core_init` 仅覆写 cmdline `powersave`→`performance`，未获原厂脚本切 `walt` 时 60s 仅将仍停 `performance` 回退 `schedutil`（不扰 `walt`）；`12` 解 `mz_compaction_opt.ko` 叠 SmartSwap 致主动整理活锁与触觉缺页（默认 `compact_unevictable_allowed=0`、解耦主动退避与按需 `wakeup_kcompactd()` 并节流重算；`mm/rmap.c` 单槽钉死 `/vendor/bin/*vibrator*` 匿名页禁换出，**改名/迁路径/多实例静默失效或覆写**）；`13` 对同线程组 `SIGURG`（Go 抢占）跳过调试 vendor hook 消刷屏，并将 `__sys_bpf` `bpf_capable()` 收敛至等价窄路径消 `/system/bin/commtracer` 虚假 `CAP_BPF` AVC。
 
 ## 门禁盲区与过渡事实
 
-- **门禁盲区**：`audit_abi.py` 静态抽样不验 11 项魅族 `__tracepoint_*` 精确 CRC（须 `--full-symvers` 覆全量 `.ko` 导入）；因无原厂 `.ko` 导入，**`STOCK_EXTRA_VMSCAN_EXPORTS` 即使 `--full-symvers` 下仍只验存在不验精确 CRC**；全门禁不验 `EXPORT_SYMBOL`/`_GPL` 与 `05`/`07`/`09`/`11..14` 行为语义，且 KPM 在门禁后改写二进制（见 `gki-compat/build-and-flash.mdx`）。`verify_kconfig.py` 未覆 UFW/Fail2ban、基础模式不强查 `SYSVIPC=n`/`DEVTMPFS_MOUNT=n`，且未验 `LOCALVERSION`/`LTO_NONE`/`NFC=m`/SUSFS 子开关（须核 `kernel.config`）。
+- **门禁盲区**：`audit_abi.py` 静态抽样不验 11 项魅族 `__tracepoint_*` 精确 CRC（须 `--full-symvers` 覆全量 `.ko` 导入）；因无原厂 `.ko` 导入，**`STOCK_EXTRA_VMSCAN_EXPORTS` 即使 `--full-symvers` 下仍只验存在不验精确 CRC**；全门禁不验 `EXPORT_SYMBOL`/`_GPL` 与 `05`/`07`/`09`/`11..14` 行为语义（无 KPM 后已消除门禁后二进制改写）。`verify_kconfig.py` 未覆 UFW/Fail2ban、基础模式不强查 `SYSVIPC=n`/`DEVTMPFS_MOUNT=n`，且未验 `LOCALVERSION`/`LTO_NONE`/`NFC=m`/SUSFS 子开关（须核 `kernel.config`）。
 - **过渡事实**：`specs/meizu21pro-12.7.0.0A-abi-baseline.json` 仍为 HEAD STG 快照（未收 6.1.25 差异与 kCFI，以 `patches/03..08` 与脚本为准；**基于 `2023-10` 重建后退役**）。任一 OTA 须按 `forensics/binary-forensics-pipeline.mdx` 重审。
