@@ -1,27 +1,27 @@
 {
   "schema": "llmdoc.meta/v3",
   "baseline": {
-    "revision": "fd21d50e746ddf6c3849a18d23b2a14b8133fd33",
-    "verifiedAt": "2026-12-30T03:13:20.226Z"
+    "revision": "6d0e8a0095f777c6f61ea5ca0770eb4a1b7a4e31",
+    "verifiedAt": "2026-12-30T03:26:05.747Z"
   },
   "documents": {
     "forensics/binary-forensics-pipeline.mdx": {
-      "validatedRevision": "fd21d50e746ddf6c3849a18d23b2a14b8133fd33",
-      "verifiedAt": "2026-12-30T03:13:20.226Z"
+      "validatedRevision": "6d0e8a0095f777c6f61ea5ca0770eb4a1b7a4e31",
+      "verifiedAt": "2026-12-30T03:26:05.747Z"
     },
     "gki-compat/abi-compatibility.mdx": {
-      "validatedRevision": "fd21d50e746ddf6c3849a18d23b2a14b8133fd33",
-      "verifiedAt": "2026-12-30T03:13:20.226Z"
+      "validatedRevision": "6d0e8a0095f777c6f61ea5ca0770eb4a1b7a4e31",
+      "verifiedAt": "2026-12-30T03:26:05.747Z"
     },
     "gki-compat/build-and-flash.mdx": {
-      "validatedRevision": "fd21d50e746ddf6c3849a18d23b2a14b8133fd33",
-      "verifiedAt": "2026-12-30T03:13:20.226Z"
+      "validatedRevision": "6d0e8a0095f777c6f61ea5ca0770eb4a1b7a4e31",
+      "verifiedAt": "2026-12-30T03:26:05.747Z"
     }
   },
   "convergence": {
-    "capturedAt": "2026-12-01T06:01:53.682Z",
+    "capturedAt": "2026-12-30T03:26:05.747Z",
     "source": "prune",
     "documentCount": 3,
-    "totalEstimatedTokens": 2722
+    "totalEstimatedTokens": 2637
   }
 }
