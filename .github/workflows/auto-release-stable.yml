@@ -40,6 +40,8 @@ jobs:
       sukisu_sha: ${{ steps.probe.outputs.sukisu_sha }}
       sukisu_short_sha: ${{ steps.probe.outputs.sukisu_short_sha }}
       sukisu_uapi: ${{ steps.probe.outputs.sukisu_uapi }}
+      sukisu_uapi_known: ${{ steps.probe.outputs.sukisu_uapi_known }}
+      sukisu_uapi_path: ${{ steps.probe.outputs.sukisu_uapi_path }}
       susfs_sha: ${{ steps.probe.outputs.susfs_sha }}
     steps:
       - name: Checkout repository
@@ -114,16 +116,23 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Download verified dual-variant artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           path: release-artifacts
           merge-multiple: true
 
       - name: Re-verify both 96MB AVB0 boot images & generate SHA256SUMS.txt
+        env:
+          DS_BOOT: ${{ needs.build-droidspaces.outputs.boot_filename }}
+          BASE_BOOT: ${{ needs.build-base.outputs.boot_filename }}
+          DS_IMG: ${{ needs.build-droidspaces.outputs.image_filename }}
+          BASE_IMG: ${{ needs.build-base.outputs.image_filename }}
+          DS_AK3: ${{ needs.build-droidspaces.outputs.ak3_filename }}
+          BASE_AK3: ${{ needs.build-base.outputs.ak3_filename }}
+          DS_CFG: ${{ needs.build-droidspaces.outputs.config_filename }}
+          BASE_CFG: ${{ needs.build-base.outputs.config_filename }}
         run: |
           set -euo pipefail
-          DS_BOOT="${{ needs.build-droidspaces.outputs.boot_filename }}"
-          BASE_BOOT="${{ needs.build-base.outputs.boot_filename }}"
           python3 scripts/repack_boot_v4.py \
             --verify-boot "release-artifacts/$DS_BOOT" \
             --boot-template specs/meizu21pro-12.7.0.0A-boot-v4-template.json
@@ -131,25 +140,53 @@ jobs:
             --verify-boot "release-artifacts/$BASE_BOOT" \
             --boot-template specs/meizu21pro-12.7.0.0A-boot-v4-template.json
 
-          (cd release-artifacts && sha256sum "$DS_BOOT" "$BASE_BOOT" > SHA256SUMS.txt)
+          (cd release-artifacts && sha256sum \
+            "$DS_BOOT" "$BASE_BOOT" \
+            "$DS_IMG" "$BASE_IMG" \
+            "$DS_AK3" "$BASE_AK3" \
+            "$DS_CFG" "$BASE_CFG" \
+            > SHA256SUMS.txt)
           cat release-artifacts/SHA256SUMS.txt
 
       - name: Update upstream-release-state.json on main
+        env:
+          RELEASE_TAG: ${{ needs.check-upstream.outputs.release_tag }}
+          SUKISU_TAG: ${{ needs.check-upstream.outputs.sukisu_tag }}
+          SUKISU_REPO: ${{ needs.check-upstream.outputs.sukisu_repo }}
+          SUKISU_BRANCH: ${{ needs.check-upstream.outputs.sukisu_branch }}
+          SUKISU_SHA: ${{ needs.build-droidspaces.outputs.sukisu_sha }}
+          SUKISU_UAPI: ${{ needs.build-droidspaces.outputs.sukisu_uapi }}
+          UAPI_KNOWN: ${{ needs.check-upstream.outputs.sukisu_uapi_known }}
+          SUSFS_SHA: ${{ needs.build-droidspaces.outputs.susfs_sha }}
         run: |
           set -euo pipefail
+          # Abort on any empty or malformed metadata rather than committing dirty state to main
+          for v in RELEASE_TAG SUKISU_TAG SUKISU_REPO SUKISU_BRANCH SUKISU_SHA SUKISU_UAPI SUSFS_SHA; do
+            val="${!v}"
+            [[ -n "$val" ]] || { echo "::error::$v is empty; aborting state write-back"; exit 1; }
+          done
+          [[ "$SUKISU_UAPI" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::Invalid SUKISU_UAPI: '$SUKISU_UAPI'; aborting state write-back"
+            exit 1
+          }
+          [[ "$UAPI_KNOWN" != "false" ]] || {
+            echo "::error::Upstream UAPI probe failed; aborting state write-back to avoid overwriting known state"
+            exit 1
+          }
           python3 - <<'PYEOF'
           import json
+          import os
           from pathlib import Path
           p = Path("specs/upstream-release-state.json")
           state = {
               "schema": "meizu21pro-upstream-release-state/v1",
-              "release_version": "${{ needs.check-upstream.outputs.release_tag }}",
-              "sukisu_tag": "${{ needs.check-upstream.outputs.sukisu_tag }}",
-              "sukisu_repo": "${{ needs.check-upstream.outputs.sukisu_repo }}",
-              "sukisu_branch": "${{ needs.check-upstream.outputs.sukisu_branch }}",
-              "sukisu_sha": "${{ needs.build-droidspaces.outputs.sukisu_sha }}",
-              "sukisu_uapi": int("${{ needs.build-droidspaces.outputs.sukisu_uapi }}"),
-              "susfs_sha": "${{ needs.build-droidspaces.outputs.susfs_sha }}",
+              "release_version": os.environ["RELEASE_TAG"],
+              "sukisu_tag": os.environ["SUKISU_TAG"],
+              "sukisu_repo": os.environ["SUKISU_REPO"],
+              "sukisu_branch": os.environ["SUKISU_BRANCH"],
+              "sukisu_sha": os.environ["SUKISU_SHA"],
+              "sukisu_uapi": int(os.environ["SUKISU_UAPI"]),
+              "susfs_sha": os.environ["SUSFS_SHA"],
           }
           p.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
           PYEOF
@@ -157,9 +194,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add specs/upstream-release-state.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore(release): record auto-release ${{ needs.check-upstream.outputs.release_tag }} (SukiSU-Nova ${{ needs.check-upstream.outputs.sukisu_tag }} UAPI ${{ needs.build-droidspaces.outputs.sukisu_uapi }}) [skip ci]"
+            git commit -m "chore(release): record auto-release ${RELEASE_TAG} (SukiSU-Nova ${SUKISU_TAG} UAPI ${SUKISU_UAPI}) [skip ci]"
             git pull --rebase origin main
-            git push origin main
+            git push origin main || { sleep 5; git pull --rebase origin main && git push origin main; }
           fi
 
       - name: Generate Release Notes & publish Latest GitHub Release

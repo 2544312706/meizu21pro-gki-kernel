@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       kernel_branch:
-        description: "AOSP kernel/common branch or tag (default: deprecated/android14-6.1-2023-10 = 6.1.25 stock exact match)"
+        description: "AOSP kernel/common ref (default: pinned stock-matched 6.1.25 commit on deprecated/android14-6.1-2023-10)"
         required: false
-        default: "deprecated/android14-6.1-2023-10"
+        default: "0d89215310919593150f0ef047f9fd9902e02bc7"
       localversion:
         description: "Kernel LOCALVERSION suffix (must match stock 6.1.25-android14-11-maybe-dirty for system_dlkm)"
         required: false
@@ -31,12 +31,16 @@ on:
         description: "Optional exact SukiSU-Nova commit SHA to pin"
         required: false
         default: ""
+      susfs_ref:
+        description: "susfs4ksu commit SHA or branch (defaults to the revision calibrated with patches/00,05,14)"
+        required: false
+        default: "795ea7abd1049927665d36935b546a13a9d04a4f"
   workflow_call:
     inputs:
       kernel_branch:
         required: false
         type: string
-        default: "deprecated/android14-6.1-2023-10"
+        default: "0d89215310919593150f0ef047f9fd9902e02bc7"
       localversion:
         required: false
         type: string
@@ -59,6 +63,10 @@ on:
         required: false
         type: string
         default: ""
+      susfs_ref:
+        required: false
+        type: string
+        default: "795ea7abd1049927665d36935b546a13a9d04a4f"
       artifact_name:
         required: false
         type: string
@@ -103,6 +111,12 @@ on:
       susfs_sha:
         description: "Actual compiled susfs4ksu commit SHA"
         value: ${{ jobs.build.outputs.susfs_sha }}
+      kernel_sha:
+        description: "Actual compiled AOSP kernel/common commit SHA"
+        value: ${{ jobs.build.outputs.kernel_sha }}
+      build_info_filename:
+        description: "Build provenance metadata filename"
+        value: ${{ jobs.build.outputs.build_info_filename }}
 
 jobs:
   build:
@@ -123,6 +137,8 @@ jobs:
       sukisu_sha: ${{ steps.integrate.outputs.sukisu_sha }}
       sukisu_uapi: ${{ steps.integrate.outputs.sukisu_uapi }}
       susfs_sha: ${{ steps.integrate.outputs.susfs_sha }}
+      kernel_sha: ${{ steps.kernel.outputs.kernel_sha }}
+      build_info_filename: ${{ steps.package.outputs.build_info_filename }}
 
     steps:
       - name: Checkout repository (patches, configs, specs, ABI gates)
@@ -169,26 +185,45 @@ jobs:
 
       - name: Download AOSP prebuilt Clang 17 (r487747c, matches stock toolchain)
         run: |
+          set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/clang"
           curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android14-release/clang-r487747c.tar.gz" \
             | tar -xz -C "$GITHUB_WORKSPACE/clang"
           echo "$GITHUB_WORKSPACE/clang/bin" >> "$GITHUB_PATH"
-          "$GITHUB_WORKSPACE/clang/bin/clang" --version
+          CLANG_VERSION="$("$GITHUB_WORKSPACE/clang/bin/clang" --version)"
+          printf '%s\n' "$CLANG_VERSION"
+          grep -Fq 'd9f89f4d16663d5012e5c09495f3b30ece3d2362' <<< "$CLANG_VERSION" || {
+            echo "::error::Unexpected Clang build; expected LLVM revision d9f89f4d16663d5012e5c09495f3b30ece3d2362"
+            exit 1
+          }
 
-      - name: Clone AOSP android14-6.1 kernel source
+      - name: Fetch AOSP android14-6.1 kernel source
+        id: kernel
+        env:
+          KERNEL_REF: ${{ inputs.kernel_branch }}
         run: |
-          git clone --depth=1 -b "${{ inputs.kernel_branch }}" \
-            https://android.googlesource.com/kernel/common.git "$GITHUB_WORKSPACE/kernel"
+          set -euo pipefail
+          git init "$GITHUB_WORKSPACE/kernel"
+          git -C "$GITHUB_WORKSPACE/kernel" remote add origin \
+            https://android.googlesource.com/kernel/common.git
+          git -C "$GITHUB_WORKSPACE/kernel" fetch --depth=1 origin "$KERNEL_REF"
+          git -C "$GITHUB_WORKSPACE/kernel" checkout --detach FETCH_HEAD
+          KERNEL_SHA="$(git -C "$GITHUB_WORKSPACE/kernel" rev-parse HEAD)"
+          echo "AOSP kernel/common HEAD=$KERNEL_SHA"
+          echo "kernel_sha=$KERNEL_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Integrate SukiSU-Nova (builtin) & SUSFS (gki-android14-6.1)
         id: integrate
         working-directory: ${{ github.workspace }}/kernel
+        env:
+          KERNEL_REF: ${{ inputs.kernel_branch }}
+          SUKISU_REPO: ${{ inputs.sukisu_repo }}
+          SUKISU_BRANCH: ${{ inputs.sukisu_branch }}
+          SUKISU_REF: ${{ inputs.sukisu_ref }}
+          SUSFS_REF: ${{ inputs.susfs_ref }}
         run: |
           set -euo pipefail
           # 1. SukiSU-Nova builtin (native SUSFS inline hook + KPM support)
-          SUKISU_REPO="${{ inputs.sukisu_repo }}"
-          SUKISU_BRANCH="${{ inputs.sukisu_branch }}"
-          SUKISU_REF="${{ inputs.sukisu_ref }}"
           if [ -n "$SUKISU_REF" ]; then
             git init KernelSU
             git -C KernelSU remote add origin "$SUKISU_REPO"
@@ -198,8 +233,77 @@ jobs:
             git clone --depth=1 -b "$SUKISU_BRANCH" "$SUKISU_REPO" KernelSU
           fi
           SUKISU_SHA="$(git -C KernelSU rev-parse HEAD)"
-          SUKISU_UAPI="$(python3 -c 'import re,pathlib; s=pathlib.Path("KernelSU/kernel/include/uapi/supercall.h").read_text(errors="replace"); m=re.search(r"KERNEL_SU_UAPI_VERSION\s*[,)\s=]+(\d+)", s); print(m.group(1) if m else "0")')"
+          SUKISU_UAPI="$(python3 - <<'PYUAPI'
+          import pathlib, re, sys
+          define_pat = re.compile(r"#\s*define\s+KERNEL_SU_UAPI_VERSION\s*=?\s*(0[xX][0-9a-fA-F]+|\d+)\b")
+          declare_pat = re.compile(r"DECLARE\(\s*[^,]+,\s*KERNEL_SU_UAPI_VERSION\s*,\s*(0[xX][0-9a-fA-F]+|\d+)\s*\)")
+          root = pathlib.Path("KernelSU")
+          cands = [root / "kernel" / "include" / "uapi" / "supercall.h", root / "uapi" / "supercall.h"]
+          cands += sorted(root.rglob("supercall.h"), key=lambda p: ("uapi" not in str(p).lower(), len(p.parts)))
+          seen = set()
+          for p in cands:
+              if p in seen or not p.is_file():
+                  continue
+              seen.add(p)
+              text = p.read_text(errors="replace")
+              m = define_pat.search(text) or declare_pat.search(text)
+              if m:
+                  v = m.group(1)
+                  print(f"resolved UAPI header: {p}", file=sys.stderr)
+                  print(int(v, 16) if v.lower().startswith("0x") else int(v))
+                  break
+          else:
+              sys.exit("FATAL: KERNEL_SU_UAPI_VERSION not found in any supercall.h (upstream layout changed?)")
+          PYUAPI
+          )"
+          [[ "$SUKISU_UAPI" =~ ^[1-9][0-9]*$ ]] || {
+            echo "::error::Invalid SUKISU_UAPI parsed: '$SUKISU_UAPI'"
+            exit 1
+          }
           echo "SukiSU-Nova HEAD=$SUKISU_SHA (UAPI=$SUKISU_UAPI)"
+
+          # Idempotently keep built-in Kbuild target as ksu.o instead of kernelsu.o
+          # so /sys/module/kernelsu/parameters is never registered when upstream renames the target.
+          python3 - <<'PYREN'
+          import pathlib, re, sys
+          root = pathlib.Path("KernelSU")
+          candidates = [root / "kernel" / "Kbuild", root / "kernel" / "Makefile"]
+          candidates += sorted(
+              p for p in root.rglob("*")
+              if p.is_file() and p.name in ("Kbuild", "Makefile")
+          )
+          seen = set()
+          target_file = None
+          text = None
+          for cand in candidates:
+              if cand in seen or not cand.is_file():
+                  continue
+              seen.add(cand)
+              content = cand.read_text(encoding="utf-8")
+              if "obj-$(CONFIG_KSU)" in content:
+                  target_file, text = cand, content
+                  break
+          if target_file is None or text is None:
+              sys.exit("FATAL: could not locate SukiSU Kbuild/Makefile defining obj-$(CONFIG_KSU)")
+          if re.search(r"^obj-\$\(CONFIG_KSU\)\s*[:+]=\s*ksu\.o\b", text, re.MULTILINE):
+              print(f"{target_file}: target is already ksu.o")
+              sys.exit(0)
+          replacements = (
+              ("obj-$(CONFIG_KSU) := kernelsu.o", "obj-$(CONFIG_KSU) := ksu.o"),
+              ("obj-$(CONFIG_KSU) += kernelsu.o", "obj-$(CONFIG_KSU) += ksu.o"),
+              ("kernelsu-y :=", "ksu-y :="),
+              ("kernelsu-y +=", "ksu-y +="),
+          )
+          if not any(old in text for old, _ in replacements):
+              sys.exit(f"FATAL: unexpected obj-$(CONFIG_KSU) target layout in {target_file}")
+          updated = text
+          for old, new in replacements:
+              updated = updated.replace(old, new)
+          if not re.search(r"^obj-\$\(CONFIG_KSU\)\s*[:+]=\s*ksu\.o\b", updated, re.MULTILINE) or "kernelsu.o" in updated:
+              sys.exit(f"FATAL: ksu.o rename verification failed in {target_file}")
+          target_file.write_text(updated, encoding="utf-8", newline="\n")
+          print(f"{target_file}: renamed kernelsu.o -> ksu.o (/sys/module/kernelsu suppressed)")
+          PYREN
 
           ln -sfn ../KernelSU/kernel drivers/kernelsu
           grep -q "kernelsu" drivers/Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> drivers/Makefile
@@ -220,13 +324,18 @@ jobs:
                   print("  silenced sucompat.c boot pr_info spam")
           PYEOF
 
-          # 2. SUSFS for gki-android14-6.1 (use calibrated 6.1.25 patch when building stock-matched 2023-10 branch)
-          git clone --depth=1 -b gki-android14-6.1 https://gitlab.com/simonpunk/susfs4ksu.git "$GITHUB_WORKSPACE/susfs4ksu"
+          # 2. SUSFS for gki-android14-6.1 (pin calibrated commit by default; supports branch/SHA override)
+          git init "$GITHUB_WORKSPACE/susfs4ksu"
+          git -C "$GITHUB_WORKSPACE/susfs4ksu" remote add origin \
+            https://gitlab.com/simonpunk/susfs4ksu.git
+          git -C "$GITHUB_WORKSPACE/susfs4ksu" fetch --depth=1 origin "${SUSFS_REF:-gki-android14-6.1}"
+          git -C "$GITHUB_WORKSPACE/susfs4ksu" checkout --detach FETCH_HEAD
           SUSFS_SHA="$(git -C "$GITHUB_WORKSPACE/susfs4ksu" rev-parse HEAD)"
           echo "susfs4ksu HEAD=$SUSFS_SHA"
           cp -r "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/fs/"* fs/
           cp -r "$GITHUB_WORKSPACE/susfs4ksu/kernel_patches/include/linux/"* include/linux/
-          if [[ "${{ inputs.kernel_branch }}" == *"2023-10"* ]]; then
+          if [[ "$KERNEL_REF" == "0d89215310919593150f0ef047f9fd9902e02bc7" \
+             || "$KERNEL_REF" == *"2023-10"* ]]; then
             echo "==> Applying calibrated 6.1.25 SUSFS patch"
             git apply --check "$GITHUB_WORKSPACE/repo/patches/00-susfs-gki-android14-6.1.25.patch"
             git apply "$GITHUB_WORKSPACE/repo/patches/00-susfs-gki-android14-6.1.25.patch"
@@ -294,6 +403,32 @@ jobs:
             echo "kconfig_count=39/39" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Fetch pinned KPM and AnyKernel3 assets
+        id: upstream
+        env:
+          SUKISU_PATCH_SHA: 4ee085a39e3c95e44c9cac7af040e83bf926e6fa
+        run: |
+          set -euo pipefail
+          git init "$GITHUB_WORKSPACE/SukiSU_patch"
+          git -C "$GITHUB_WORKSPACE/SukiSU_patch" remote add origin \
+            https://github.com/SukiSU-Nova/SukiSU_patch.git
+          git -C "$GITHUB_WORKSPACE/SukiSU_patch" fetch --depth=1 origin "$SUKISU_PATCH_SHA"
+          git -C "$GITHUB_WORKSPACE/SukiSU_patch" checkout --detach FETCH_HEAD
+          ACTUAL_SHA="$(git -C "$GITHUB_WORKSPACE/SukiSU_patch" rev-parse HEAD)"
+          [[ "$ACTUAL_SHA" == "$SUKISU_PATCH_SHA" ]] || {
+            echo "::error::SukiSU_patch revision mismatch: expected $SUKISU_PATCH_SHA, got $ACTUAL_SHA"
+            exit 1
+          }
+          echo "patch_sha=$ACTUAL_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Restore ccache
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ runner.os }}-clang-r487747c-${{ hashFiles('kernel/out/.config') }}
+          restore-keys: |
+            ccache-${{ runner.os }}-clang-r487747c-
+
       - name: Build Image and Module.symvers
         working-directory: ${{ github.workspace }}/kernel
         env:
@@ -301,12 +436,16 @@ jobs:
           KBUILD_BUILD_HOST: "build-host"
           KBUILD_BUILD_VERSION: "1"
           KBUILD_BUILD_TIMESTAMP: "Mon Oct 26 18:22:00 UTC 2026"
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_MAXSIZE: 10G
+          CCACHE_COMPILERCHECK: content
         run: |
           set -euo pipefail
-          MAKE_ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu-"
-          make $MAKE_ARGS headers_install INSTALL_HDR_PATH="$GITHUB_WORKSPACE/kernel/out/usr"
+          MAKE_ARGS=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- "CC=ccache clang")
+          make "${MAKE_ARGS[@]}" headers_install INSTALL_HDR_PATH="$GITHUB_WORKSPACE/kernel/out/usr"
           test -f out/usr/include/linux/unistd.h
-          make $MAKE_ARGS KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j"$(nproc)" Image modules
+          make "${MAKE_ARGS[@]}" KCFLAGS="-D__ANDROID_COMMON_KERNEL__" -j"$(nproc)" Image modules
+          ccache --show-stats
 
       - name: Enforce Gates 2-4 (30 kCFI, __kcrctab self-check & full 696-module 3,281-symbol zero-drift)
         id: gates
@@ -335,8 +474,8 @@ jobs:
         run: |
           set -euo pipefail
           cp Image Image.unpatched
-          curl -fsSL "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kptools-linux" -o kptools-linux
-          curl -fsSL "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/kpm/kpimg" -o kpimg
+          cp "$GITHUB_WORKSPACE/SukiSU_patch/kpm/kptools-linux" ./kptools-linux
+          cp "$GITHUB_WORKSPACE/SukiSU_patch/kpm/kpimg" ./kpimg
           chmod +x kptools-linux
           SKEY="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
           ./kptools-linux -p -i Image -k kpimg -o oImage -s "$SKEY"
@@ -345,12 +484,16 @@ jobs:
           mv oImage Image
           rm -f kptools-linux kpimg
 
-          # Verify sucompat boot pr_info spam is absent (non-fatal warning if upstream renamed message)
-          python3 -c '
+          # Enforce sucompat boot pr_info silencing as a hard gate
+          python3 - <<'PYEOF'
+          import sys
           data = open("Image", "rb").read()
           idx = data.find(b"mark no sucompat checks")
-          print("sucompat_boot_spam_check:", "ELIMINATED" if idx == -1 else f"WARN still present at {idx}")
-          '
+          if idx != -1:
+              print(f"::error::sucompat boot spam marker still present at byte {idx}")
+              sys.exit(1)
+          print("sucompat_boot_spam_check: PASS (marker absent)")
+          PYEOF
 
       - name: Repack 96MB AVB0 boot.img (Gate 5 verified), AnyKernel3 & artifacts
         id: package
@@ -386,16 +529,28 @@ jobs:
             --verify-boot "$DIST/$BOOT_NAME" \
             --boot-template specs/meizu21pro-12.7.0.0A-boot-v4-template.json
 
-          # Package AnyKernel3 zip
-          git clone --depth=1 https://github.com/SukiSU-Ultra/SukiSU_patch.git "$GITHUB_WORKSPACE/SukiSU_patch"
+          # Package AnyKernel3 zip from the same pinned SukiSU_patch checkout as KPM tools
           cp -r "$GITHUB_WORKSPACE/SukiSU_patch/AnyKernel3" "$GITHUB_WORKSPACE/ak3"
           cp "$DIST/$IMG_NAME" "$GITHUB_WORKSPACE/ak3/Image"
           sed -i "s/kernel.string=.*/kernel.string=Meizu21Pro-12.7.0.0A SukiSU-Nova+SUSFS-${VARIANT}${VER_SUFFIX}/" "$GITHUB_WORKSPACE/ak3/anykernel.sh"
           (cd "$GITHUB_WORKSPACE/ak3" && zip -r9 "$DIST/$AK3_NAME" . -x "*.git*")
 
+          BUILD_INFO_NAME="BUILD_INFO-${TRACK}${VER_SUFFIX}.txt"
+          {
+            echo "repository_sha=$(git -C "$GITHUB_WORKSPACE/repo" rev-parse HEAD)"
+            echo "kernel_sha=${{ steps.kernel.outputs.kernel_sha }}"
+            echo "sukisu_sha=${{ steps.integrate.outputs.sukisu_sha }}"
+            echo "sukisu_uapi=${{ steps.integrate.outputs.sukisu_uapi }}"
+            echo "susfs_sha=${{ steps.integrate.outputs.susfs_sha }}"
+            echo "kpm_anykernel_sha=${{ steps.upstream.outputs.patch_sha }}"
+            echo "clang_llvm_sha=d9f89f4d16663d5012e5c09495f3b30ece3d2362"
+          } > "$DIST/$BUILD_INFO_NAME"
+
           BOOT_SHA="$(sha256sum "$DIST/$BOOT_NAME" | awk '{print $1}')"
           IMG_SHA="$(sha256sum "$DIST/$IMG_NAME" | awk '{print $1}')"
-          (cd "$DIST" && sha256sum "$BOOT_NAME" > "SHA256SUMS-${VARIANT}.txt")
+          (cd "$DIST" && sha256sum \
+            "$BOOT_NAME" "$IMG_NAME" "$AK3_NAME" "$CFG_NAME" "$SYMVERS_NAME" "$BUILD_INFO_NAME" \
+            > "SHA256SUMS-${VARIANT}.txt")
           ls -lh "$DIST"
 
           {
@@ -405,10 +560,11 @@ jobs:
             echo "image_sha256=$IMG_SHA"
             echo "ak3_filename=$AK3_NAME"
             echo "config_filename=$CFG_NAME"
+            echo "build_info_filename=$BUILD_INFO_NAME"
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ steps.meta.outputs.artifact_name }}
           path: ${{ github.workspace }}/dist/

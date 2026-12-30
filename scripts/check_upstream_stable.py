@@ -29,13 +29,21 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_STATE = ROOT / "specs" / "upstream-release-state.json"
 
 STABLE_TAG_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-r(\d+))?$")
-UAPI_RE = re.compile(r"KERNEL_SU_UAPI_VERSION\s*[,)\s=]+(\d+)")
+# Match both legacy `#define KERNEL_SU_UAPI_VERSION 7` and `DECLARE(__u32, KERNEL_SU_UAPI_VERSION, 6)`,
+# while ignoring comment references such as `/* Output: KERNEL_SU_UAPI_VERSION */`.
+UAPI_DEFINE_RE = re.compile(r"#\s*define\s+KERNEL_SU_UAPI_VERSION\s*=?\s*(0[xX][0-9a-fA-F]+|\d+)\b")
+UAPI_DECLARE_RE = re.compile(r"DECLARE\(\s*[^,]+,\s*KERNEL_SU_UAPI_VERSION\s*,\s*(0[xX][0-9a-fA-F]+|\d+)\s*\)")
 RELEASE_VER_RE = re.compile(r"^v(\d+)\.(\d+)$")
 
-GITHUB_REPO = "SukiSU-Nova/SukiSU-Nova"
-FORGEJO_BASE = "https://git.zako.shirkneko.top:20004"
-FORGEJO_REPO = "shirkneko/SukiSU"
+GITHUB_REPO = os.environ.get("SUKISU_GITHUB_REPO", "SukiSU-Nova/SukiSU-Nova")
+FORGEJO_BASE = os.environ.get("FORGEJO_BASE", "https://git.zako.shirkneko.top:20004")
+FORGEJO_REPO = os.environ.get("FORGEJO_REPO", "shirkneko/SukiSU")
 SUSFS_GITLAB_API = "https://gitlab.com/api/v4/projects/simonpunk%2Fsusfs4ksu/repository/commits/gki-android14-6.1"
+
+UAPI_CANDIDATE_PATHS = (
+    "kernel/include/uapi/supercall.h",
+    "uapi/supercall.h",
+)
 
 
 @dataclass
@@ -48,6 +56,7 @@ class Candidate:
     builtin_sha: str
     uapi: int
     published_at: str
+    uapi_path: str = ""
 
 
 def parse_stable_tag(tag: str) -> tuple[int, int, int, int] | None:
@@ -65,27 +74,173 @@ def parse_stable_tag(tag: str) -> tuple[int, int, int, int] | None:
     return (major, minor, patch, rev)
 
 
-def http_get_json(url: str, headers: dict[str, str] | None = None, timeout: int = 15) -> object:
-    req_headers = {"User-Agent": "KernelGKI-AutoRelease/1.0", "Accept": "application/json"}
+def http_get_json(
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: int = 15,
+    retries: int = 2,
+) -> object:
+    req_headers = {"User-Agent": "KernelGKI-AutoRelease/1.1", "Accept": "application/json"}
     if headers:
         req_headers.update(headers)
-    req = urllib.request.Request(url, headers=req_headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="replace"))
+    last_exc: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=req_headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise
+            last_exc = exc
+        except Exception as exc:
+            last_exc = exc
+        if attempt < retries:
+            print(f"[info] retry {attempt} for {url}", file=sys.stderr)
+    assert last_exc is not None
+    raise last_exc
 
 
-def http_get_text(url: str, headers: dict[str, str] | None = None, timeout: int = 15) -> str:
-    req_headers = {"User-Agent": "KernelGKI-AutoRelease/1.0"}
+def http_get_text(
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: int = 15,
+    retries: int = 2,
+) -> str:
+    req_headers = {"User-Agent": "KernelGKI-AutoRelease/1.1"}
     if headers:
         req_headers.update(headers)
-    req = urllib.request.Request(url, headers=req_headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    last_exc: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=req_headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise
+            last_exc = exc
+        except Exception as exc:
+            last_exc = exc
+        if attempt < retries:
+            print(f"[info] retry {attempt} for {url}", file=sys.stderr)
+    assert last_exc is not None
+    raise last_exc
 
 
 def parse_uapi_version(header_text: str) -> int:
-    m = UAPI_RE.search(header_text)
-    return int(m.group(1)) if m else 0
+    m = UAPI_DEFINE_RE.search(header_text) or UAPI_DECLARE_RE.search(header_text)
+    if not m:
+        return 0
+    raw = m.group(1)
+    return int(raw, 16) if raw.lower().startswith("0x") else int(raw)
+
+
+def same_sha(a: str, b: str) -> bool:
+    """Prefix-aware SHA comparison supporting both 8+ char short SHAs and full 40-char SHAs."""
+    left, right = (a or "").strip().lower(), (b or "").strip().lower()
+    if len(left) < 7 or len(right) < 7:
+        return False
+    return left.startswith(right) or right.startswith(left)
+
+
+def _github_fetch_content_text(rel_path: str, sha: str, headers: dict[str, str]) -> str | None:
+    try:
+        sc = http_get_json(
+            f"https://api.github.com/repos/{GITHUB_REPO}/contents/{rel_path}?ref={sha}",
+            headers=headers,
+            timeout=20,
+        )
+        if isinstance(sc, dict) and sc.get("content"):
+            return base64.b64decode(sc["content"]).decode("utf-8", errors="replace")
+    except Exception as exc:
+        print(f"[info] GitHub contents({rel_path}) failed: {exc}", file=sys.stderr)
+    return None
+
+
+def resolve_github_uapi(sha: str, headers: dict[str, str]) -> tuple[int, str]:
+    for cand in UAPI_CANDIDATE_PATHS:
+        text = _github_fetch_content_text(cand, sha, headers)
+        if text:
+            uapi = parse_uapi_version(text)
+            if uapi:
+                return uapi, cand
+    try:
+        tree = http_get_json(
+            f"https://api.github.com/repos/{GITHUB_REPO}/git/trees/{sha}?recursive=1",
+            headers=headers,
+            timeout=25,
+        )
+        paths = [
+            str(item["path"])
+            for item in (tree.get("tree", []) if isinstance(tree, dict) else [])
+            if isinstance(item, dict)
+            and item.get("type") == "blob"
+            and str(item.get("path", "")).endswith("supercall.h")
+            and str(item.get("path", "")) not in UAPI_CANDIDATE_PATHS
+        ]
+        paths.sort(key=lambda p: ("uapi" not in p.lower(), len(p)))
+        for rel_path in paths:
+            text = _github_fetch_content_text(rel_path, sha, headers)
+            if text:
+                uapi = parse_uapi_version(text)
+                if uapi:
+                    print(f"[info] GitHub UAPI header auto-resolved at {rel_path}", file=sys.stderr)
+                    return uapi, rel_path
+    except Exception as exc:
+        print(f"[warn] GitHub UAPI tree discovery failed: {exc}", file=sys.stderr)
+    return 0, ""
+
+
+def _forgejo_fetch_text(base_api: str, rel_path: str, sha: str) -> str | None:
+    raw_urls = (
+        f"{FORGEJO_BASE}/{FORGEJO_REPO}/raw/commit/{sha}/{rel_path}",
+        f"{base_api}/raw/{rel_path}?ref={sha}",
+    )
+    for url in raw_urls:
+        try:
+            return http_get_text(url, timeout=12)
+        except Exception as exc:
+            print(f"[info] Forgejo raw({rel_path}) failed: {exc}", file=sys.stderr)
+    try:
+        data = http_get_json(f"{base_api}/contents/{rel_path}?ref={sha}", timeout=12)
+        if isinstance(data, dict) and data.get("content"):
+            enc = str(data.get("encoding") or "base64").lower()
+            body = str(data["content"])
+            return body if enc == "none" else base64.b64decode(body).decode("utf-8", errors="replace")
+    except Exception as exc:
+        print(f"[info] Forgejo contents({rel_path}) failed: {exc}", file=sys.stderr)
+    return None
+
+
+def resolve_forgejo_uapi(base_api: str, sha: str) -> tuple[int, str]:
+    for cand in UAPI_CANDIDATE_PATHS:
+        text = _forgejo_fetch_text(base_api, cand, sha)
+        if text:
+            uapi = parse_uapi_version(text)
+            if uapi:
+                return uapi, cand
+    try:
+        tree = http_get_json(f"{base_api}/git/trees/{sha}?recursive=true", timeout=15)
+        paths = [
+            str(item["path"])
+            for item in (tree.get("tree", []) if isinstance(tree, dict) else [])
+            if isinstance(item, dict)
+            and item.get("type") == "blob"
+            and str(item.get("path", "")).endswith("supercall.h")
+            and str(item.get("path", "")) not in UAPI_CANDIDATE_PATHS
+        ]
+        paths.sort(key=lambda p: ("uapi" not in p.lower(), len(p)))
+        for rel_path in paths:
+            text = _forgejo_fetch_text(base_api, rel_path, sha)
+            if text:
+                uapi = parse_uapi_version(text)
+                if uapi:
+                    print(f"[info] Forgejo UAPI header auto-resolved at {rel_path}", file=sys.stderr)
+                    return uapi, rel_path
+    except Exception as exc:
+        print(f"[warn] Forgejo UAPI tree discovery failed: {exc}", file=sys.stderr)
+    return 0, ""
 
 
 def probe_github(token: str | None) -> Candidate | None:
@@ -119,18 +274,9 @@ def probe_github(token: str | None) -> Candidate | None:
     assert isinstance(commit, dict)
     sha = str(commit["sha"])
 
-    uapi = 0
-    try:
-        sc = http_get_json(
-            f"https://api.github.com/repos/{GITHUB_REPO}/contents/kernel/include/uapi/supercall.h?ref={sha}",
-            headers=headers,
-            timeout=20,
-        )
-        assert isinstance(sc, dict)
-        raw = base64.b64decode(sc["content"]).decode("utf-8", errors="replace")
-        uapi = parse_uapi_version(raw)
-    except Exception as exc:
-        print(f"[warn] GitHub UAPI parse failed: {exc}", file=sys.stderr)
+    uapi, uapi_path = resolve_github_uapi(sha, headers)
+    if not uapi:
+        print("[warn] GitHub UAPI parse failed across candidate paths and tree scan", file=sys.stderr)
 
     return Candidate(
         source="github",
@@ -141,6 +287,7 @@ def probe_github(token: str | None) -> Candidate | None:
         builtin_sha=sha,
         uapi=uapi,
         published_at=str(best_rel.get("published_at") or ""),
+        uapi_path=uapi_path,
     )
 
 
@@ -176,12 +323,9 @@ def probe_forgejo() -> Candidate | None:
         print(f"[info] Forgejo builtin branch unavailable (skipped): {exc}", file=sys.stderr)
         return None
 
-    uapi = 0
-    try:
-        raw = http_get_text(f"{base_api}/raw/kernel/include/uapi/supercall.h?ref={sha}", timeout=10)
-        uapi = parse_uapi_version(raw)
-    except Exception as exc:
-        print(f"[warn] Forgejo UAPI parse failed: {exc}", file=sys.stderr)
+    uapi, uapi_path = resolve_forgejo_uapi(base_api, sha)
+    if not uapi:
+        print("[warn] Forgejo UAPI parse failed across candidate paths and tree scan", file=sys.stderr)
 
     return Candidate(
         source="forgejo",
@@ -192,6 +336,7 @@ def probe_forgejo() -> Candidate | None:
         builtin_sha=sha,
         uapi=uapi,
         published_at=str(best_rel.get("published_at") or ""),
+        uapi_path=uapi_path,
     )
 
 
@@ -231,7 +376,10 @@ def get_existing_tags(repo_slug: str | None, token: str | None) -> set[str]:
 
 def compute_next_release_tag(current_ver: str, existing_tags: set[str], override: str | None) -> str:
     if override:
-        return override.strip()
+        cand = override.strip()
+        if cand in existing_tags:
+            print(f"[warn] Explicit release tag {cand} already exists; gh release create will fail", file=sys.stderr)
+        return cand
     best_major, best_minor = 1, 5
     for t in [current_ver, *existing_tags]:
         m = RELEASE_VER_RE.match(t.strip())
@@ -279,20 +427,31 @@ def main() -> int:
 
     cur_tag = str(state.get("sukisu_tag", ""))
     cur_sha = str(state.get("sukisu_sha", ""))
-    cur_uapi = int(state.get("sukisu_uapi", 0))
+    cur_uapi = int(state.get("sukisu_uapi", 0) or 0)
     susfs_sha = probe_susfs_sha(str(state.get("susfs_sha", "")))
 
+    # Never emit 0 when UAPI probing fails; carry forward last known value and mark sukisu_uapi_known=false.
+    uapi_known = chosen.uapi > 0
+    eff_uapi = chosen.uapi if uapi_known else cur_uapi
+    if not uapi_known:
+        print("[warn] Upstream UAPI probe failed; preserving last known UAPI without overwriting state", file=sys.stderr)
+
     tag_changed = chosen.tag != cur_tag
-    sha_changed = chosen.builtin_sha != cur_sha
+    sha_changed = not same_sha(cur_sha, chosen.builtin_sha)
 
     if args.force_build:
         should_build = True
-        reason = f"Manual force_build requested (SukiSU-Nova {chosen.tag} @ {chosen.builtin_sha[:8]}, UAPI {chosen.uapi})"
+        reason = f"Manual force_build requested (SukiSU-Nova {chosen.tag} @ {chosen.builtin_sha[:8]}, UAPI {eff_uapi})"
     elif tag_changed and sha_changed:
         should_build = True
+        uapi_note = (
+            f"UAPI {cur_uapi} -> {eff_uapi}"
+            if uapi_known
+            else f"UAPI {cur_uapi} -> {eff_uapi} (probe failed, keeping previous value)"
+        )
         reason = (
             f"New stable release {chosen.tag} (was {cur_tag}) with updated builtin SHA "
-            f"{chosen.builtin_sha[:8]} (was {cur_sha[:8]}), UAPI {cur_uapi} -> {chosen.uapi}"
+            f"{chosen.builtin_sha[:8]} (was {cur_sha[:8]}), {uapi_note}"
         )
     elif tag_changed and not sha_changed:
         should_build = False
@@ -303,7 +462,7 @@ def main() -> int:
     else:
         should_build = False
         reason = (
-            f"Up to date: stable release {chosen.tag} (UAPI {chosen.uapi}, "
+            f"Up to date: stable release {chosen.tag} (UAPI {eff_uapi}, "
             f"builtin {chosen.builtin_sha[:8]}) already released as {state.get('release_version')}"
         )
 
@@ -326,7 +485,9 @@ def main() -> int:
         "sukisu_branch": chosen.branch,
         "sukisu_sha": chosen.builtin_sha,
         "sukisu_short_sha": chosen.builtin_sha[:8],
-        "sukisu_uapi": str(chosen.uapi),
+        "sukisu_uapi": str(eff_uapi),
+        "sukisu_uapi_known": "true" if uapi_known else "false",
+        "sukisu_uapi_path": chosen.uapi_path,
         "susfs_sha": susfs_sha,
         "prev_release_version": str(state.get("release_version", "")),
         "prev_sukisu_tag": cur_tag,
